@@ -1,4 +1,4 @@
-import type { ColorGrade, MaskConfig, ReferenceBlueprint, TimelineTrack } from './types';
+import type { ColorGrade, MaskConfig, ReferenceBlueprint, TimelineTrack } from './types.ts';
 
 export const DEFAULT_COLOR_GRADE: ColorGrade = {
   exposure: 0,

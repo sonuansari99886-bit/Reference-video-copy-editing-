@@ -12,9 +12,9 @@ import {
   parseSrt,
   snapTimeToBeats,
   splitClipAtTime,
-} from './timelineMath';
-import { DEFAULT_COLOR_GRADE, DEFAULT_MASK, SAVED_STYLE_TEMPLATES } from './presets';
-import type { Keyframe, MediaAsset, TimelineClip } from './types';
+} from './timelineMath.ts';
+import { DEFAULT_COLOR_GRADE, DEFAULT_MASK, SAVED_STYLE_TEMPLATES } from './presets.ts';
+import type { Keyframe, MediaAsset, TimelineClip } from './types.ts';
 
 test('formatTimecode formats seconds cleanly with hundredths', () => {
   assert.equal(formatTimecode(0), '00:00.00');

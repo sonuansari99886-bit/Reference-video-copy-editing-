@@ -31,6 +31,7 @@ import {
   assembleAiTimeline,
   fetchBrollSuggestions,
   generateAiVoiceover,
+  importStockMedia,
   searchFreeStockMedia,
   transcribeAudioAsset,
   uploadMediaFile,
@@ -96,6 +97,7 @@ export function AIStudioFlow({
   const [stockResults, setStockResults] = useState<StockVideoItem[]>([]);
   const [stockMessage, setStockMessage] = useState<string | null>(null);
   const [searchingStock, setSearchingStock] = useState(false);
+  const [importingStockId, setImportingStockId] = useState<string | null>(null);
 
   const [ttsVoice, setTtsVoice] = useState('Kore');
   const [generatingTts, setGeneratingTts] = useState(false);
@@ -254,6 +256,24 @@ export function AIStudioFlow({
       setStockMessage(err instanceof Error ? err.message : 'Stock search failed.');
     } finally {
       setSearchingStock(false);
+    }
+  };
+
+  const handleImportStock = async (item: StockVideoItem) => {
+    setImportingStockId(item.id);
+    setStockMessage(null);
+    try {
+      const asset = await importStockMedia(item);
+      onUpdateProject((prev) => ({
+        ...prev,
+        assets: [...prev.assets, asset],
+        updatedAt: new Date().toISOString(),
+      }));
+      setStockMessage(`Added "${asset.name}" to B-Roll Cutaway Clips.`);
+    } catch (err) {
+      setStockMessage(err instanceof Error ? err.message : 'Failed to import stock video.');
+    } finally {
+      setImportingStockId(null);
     }
   };
 
@@ -950,9 +970,22 @@ export function AIStudioFlow({
                         referrerPolicy="no-referrer"
                         className="w-full h-20 object-cover"
                       />
-                      <div className="p-2">
+                      <div className="p-2 space-y-1.5">
                         <div className="text-[11px] font-medium text-white truncate">{item.title}</div>
                         <div className="text-[10px] text-slate-400 truncate">{item.attribution}</div>
+                        <button
+                          type="button"
+                          onClick={() => handleImportStock(item)}
+                          disabled={importingStockId === item.id}
+                          className="w-full min-h-[32px] rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-[11px] font-medium text-blue-200 flex items-center justify-center gap-1 disabled:opacity-50"
+                        >
+                          {importingStockId === item.id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Plus className="w-3 h-3" />
+                          )}
+                          {importingStockId === item.id ? 'Importing...' : 'Add to B-Roll'}
+                        </button>
                       </div>
                     </div>
                   ))}

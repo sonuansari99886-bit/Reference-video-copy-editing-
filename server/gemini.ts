@@ -2,21 +2,39 @@ import { GoogleGenAI } from '@google/genai';
 import type { ReferenceBlueprint, EditingIntensity } from '../src/engine/types.ts';
 import { COLOR_LUTS } from '../src/engine/presets.ts';
 
-const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+function getApiKey(): string {
+  return process.env.GEMINI_API_KEY?.trim() || '';
+}
 
-export const ai = new GoogleGenAI({
-  apiKey,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+let cachedKey = '';
+let cachedAi: GoogleGenAI | null = null;
+let cachedAudioAi: GoogleGenAI | null = null;
 
-export const audioAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getAi(): GoogleGenAI {
+  const key = getApiKey();
+  if (!cachedAi || cachedKey !== key) {
+    cachedKey = key;
+    cachedAi = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedAudioAi = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAi;
+}
+
+function getAudioAi(): GoogleGenAI {
+  getAi();
+  return cachedAudioAi!;
+}
 
 export function isGeminiConfigured(): boolean {
-  return Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+  const key = getApiKey();
+  return Boolean(key && key !== 'MY_GEMINI_API_KEY');
 }
 
 export interface ProbeSummary {
@@ -65,7 +83,7 @@ Extract the editing style blueprint (do NOT copy creator identity, logos, or cop
 Provide between 3 and 6 scenes covering 0s to ${params.probe.duration.toFixed(2)}s.`,
   });
 
-  const interaction = await ai.interactions.create({
+  const interaction = await getAi().interactions.create({
     model: 'gemini-4-hydrogen',
     input: inputBlocks,
     system_instruction:
@@ -279,7 +297,7 @@ export async function suggestBrollWithGemini(params: {
     throw new Error('GEMINI_API_KEY is not configured in server environment.');
   }
 
-  const interaction = await ai.interactions.create({
+  const interaction = await getAi().interactions.create({
     model: 'gemini-4-hydrogen',
     input: `Break the following video script into 3-5 visual segments and suggest B-roll keywords and matching asset IDs if any fit.
 Script:
@@ -323,7 +341,7 @@ export async function planAiEditCopyWithGemini(params: {
 }) {
   if (!isGeminiConfigured()) return null;
   try {
-    const interaction = await ai.interactions.create({
+    const interaction = await getAi().interactions.create({
       model: 'gemini-4-hydrogen',
       input: `Given reference style: "${params.blueprintSummary}", intensity: "${params.intensity}", clips: ${JSON.stringify(params.clipNames)}, script: "${params.scriptText}". Suggest 2 concise punchy title card strings (max 4 words each) and a brief editing note.`,
       store: false,
@@ -351,7 +369,7 @@ export async function transcribeAudioWithGemini(base64Audio: string, mimeType: s
     throw new Error('GEMINI_API_KEY is not configured in server environment.');
   }
 
-  const interaction = await audioAi.interactions.create({
+  const interaction = await getAudioAi().interactions.create({
     model: 'gemini-3.5-transcribe',
     input: [
       {
@@ -379,7 +397,7 @@ export async function generateSpeechWithGemini(params: {
     throw new Error('GEMINI_API_KEY is not configured in server environment.');
   }
 
-  const interaction = await audioAi.interactions.create({
+  const interaction = await getAudioAi().interactions.create({
     model: 'gemini-3.8-flash-lite-tts',
     input: [
       {

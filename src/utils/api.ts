@@ -367,6 +367,23 @@ export async function searchFreeStockMedia(query: string): Promise<{
   return handleJson(res);
 }
 
+export async function importStockMedia(item: StockVideoItem): Promise<MediaAsset> {
+  if (isStandaloneCapacitorWithoutBackend()) {
+    throw new Error('Importing stock clips requires a connected backend server in Studio Settings.');
+  }
+  const res = await fetch(apiUrl('/api/stock/import'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ videoUrl: item.videoUrl, title: item.title }),
+  });
+  const data = await handleJson<{ asset: MediaAsset }>(res);
+  return {
+    ...data.asset,
+    url: apiUrl(data.asset.url),
+    thumbnailUrl: data.asset.thumbnailUrl ? apiUrl(data.asset.thumbnailUrl) : data.asset.thumbnailUrl,
+  };
+}
+
 export async function transcribeAudioAsset(assetUrl: string): Promise<string> {
   if (isStandaloneCapacitorWithoutBackend()) {
     throw new Error('Speech transcription requires a connected backend server with GEMINI_API_KEY configured in Studio Settings.');

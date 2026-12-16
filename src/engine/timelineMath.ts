@@ -12,8 +12,8 @@ import type {
   ReferenceBlueprint,
   SpeedRampPreset,
   TimelineClip,
-} from './types';
-import { DEFAULT_COLOR_GRADE, DEFAULT_MASK, DEFAULT_TRACKS } from './presets';
+} from './types.ts';
+import { DEFAULT_COLOR_GRADE, DEFAULT_MASK, DEFAULT_TRACKS } from './presets.ts';
 
 export function formatTimecode(seconds: number): string {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);

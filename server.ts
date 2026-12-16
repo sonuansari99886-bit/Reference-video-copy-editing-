@@ -6,6 +6,7 @@ import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import {
   analyzeAudioWaveformAndBeats,
+  checkFfmpegCapabilities,
   cleanupOldTempFiles,
   detectScenesAndFrames,
   ensureDirectories,
@@ -44,8 +45,14 @@ const TUTORIALS_DIR = path.resolve(process.cwd(), 'public', 'tutorials');
 fs.mkdirSync(TUTORIALS_DIR, { recursive: true });
 const tutorialDurationCache = new Map<string, { mtimeMs: number; durationSec: number }>();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const app = express();
+app.set('trust proxy', 1);
+
+let ffmpegCaps: { ffmpegAvailable: boolean; ffprobeAvailable: boolean; ffmpegVersion?: string } = {
+  ffmpegAvailable: false,
+  ffprobeAvailable: false,
+};
 
 // Allow Capacitor Android WebView (https://localhost, capacitor://localhost) and web origins
 app.use((req, res, next) => {
@@ -59,6 +66,16 @@ app.use((req, res, next) => {
     res.status(204).end();
     return;
   }
+  next();
+});
+
+// Structured request logging for /api endpoints
+app.use('/api', (req, res, next) => {
+  const start = Date.now();
+  res.on('finish', () => {
+    const ms = Date.now() - start;
+    console.log(`[API] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms}ms)`);
+  });
   next();
 });
 
@@ -167,12 +184,18 @@ app.get('/api/tutorials/manifest', async (_req, res) => {
 });
 
 app.get('/api/health', (_req, res) => {
+  const pexelsConfigured = Boolean(process.env.PEXELS_API_KEY?.trim());
+  const pixabayConfigured = Boolean(process.env.PIXABAY_API_KEY?.trim());
   res.json({
     ok: true,
-    ffmpegAvailable: true,
+    ffmpegAvailable: ffmpegCaps.ffmpegAvailable && ffmpegCaps.ffprobeAvailable,
+    ffprobeAvailable: ffmpegCaps.ffprobeAvailable,
+    ffmpegVersion: ffmpegCaps.ffmpegVersion || null,
     geminiConfigured: isGeminiConfigured(),
-    pexelsConfigured: Boolean(process.env.PEXELS_API_KEY?.trim()),
-    pixabayConfigured: Boolean(process.env.PIXABAY_API_KEY?.trim()),
+    pexelsConfigured,
+    pixabayConfigured,
+    stockConfigured: pexelsConfigured || pixabayConfigured,
+    uptimeSec: Math.round(process.uptime()),
   });
 });
 
@@ -298,6 +321,11 @@ app.post('/api/analyze/reference', async (req, res) => {
 
     if (!assetUrl) {
       res.status(400).json({ error: 'Reference video URL is required.' });
+      return;
+    }
+
+    if (!ffmpegCaps.ffmpegAvailable || !ffmpegCaps.ffprobeAvailable) {
+      res.status(503).json({ error: 'FFmpeg/FFprobe binary is not available on this server.' });
       return;
     }
 
@@ -506,24 +534,27 @@ app.get('/api/stock/search', async (req, res) => {
     return;
   }
 
-  try {
-    if (pexelsKey) {
-      const r = await fetch(
-        `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=6`,
-        { headers: { Authorization: pexelsKey } },
-      );
-      if (!r.ok) throw new Error(`Pexels API returned ${r.status}`);
-      const data = (await r.json()) as {
-        videos?: Array<{
-          id: number;
-          duration: number;
-          image: string;
-          user?: { name?: string };
-          video_files?: Array<{ link: string; quality: string; width: number; height: number }>;
-        }>;
-      };
-      const items = (data.videos || []).map((v) => {
-        const hd = v.video_files?.find((f) => f.quality === 'hd') || v.video_files?.[0];
+  const searchPexels = async () => {
+    const r = await fetch(
+      `https://api.pexels.com/videos/search?query=${encodeURIComponent(query)}&per_page=6`,
+      { headers: { Authorization: pexelsKey! } },
+    );
+    if (!r.ok) throw new Error(`Pexels API returned ${r.status}`);
+    const data = (await r.json()) as {
+      videos?: Array<{
+        id: number;
+        duration: number;
+        image: string;
+        user?: { name?: string };
+        video_files?: Array<{ link: string; quality: string; width: number; height: number; file_type?: string }>;
+      }>;
+    };
+    return (data.videos || [])
+      .map((v) => {
+        const hd =
+          v.video_files?.find((f) => f.quality === 'hd' && (!f.file_type || f.file_type.includes('mp4'))) ||
+          v.video_files?.find((f) => !f.file_type || f.file_type.includes('mp4')) ||
+          v.video_files?.[0];
         return {
           id: `pexels-${v.id}`,
           title: `${query} · ${v.user?.name || 'Pexels Creator'}`,
@@ -532,11 +563,11 @@ app.get('/api/stock/search', async (req, res) => {
           duration: v.duration,
           attribution: `Video by ${v.user?.name || 'Creator'} on Pexels`,
         };
-      });
-      res.json({ configured: true, provider: 'Pexels', items });
-      return;
-    }
+      })
+      .filter((item) => Boolean(item.videoUrl));
+  };
 
+  const searchPixabay = async () => {
     const r = await fetch(
       `https://pixabay.com/api/videos/?key=${encodeURIComponent(pixabayKey!)}&q=${encodeURIComponent(query)}&per_page=6`,
     );
@@ -546,23 +577,119 @@ app.get('/api/stock/search', async (req, res) => {
         id: number;
         duration: number;
         user?: string;
-        videos?: { medium?: { url: string; thumbnail: string } };
+        videos?: { medium?: { url: string; thumbnail: string }; small?: { url: string; thumbnail: string } };
       }>;
     };
-    const items = (data.hits || []).map((h) => ({
-      id: `pixabay-${h.id}`,
-      title: `${query} · ${h.user || 'Pixabay'}`,
-      thumbnailUrl: h.videos?.medium?.thumbnail || '',
-      videoUrl: h.videos?.medium?.url || '',
-      duration: h.duration,
-      attribution: `Video by ${h.user || 'Creator'} on Pixabay`,
-    }));
+    return (data.hits || [])
+      .map((h) => ({
+        id: `pixabay-${h.id}`,
+        title: `${query} · ${h.user || 'Pixabay'}`,
+        thumbnailUrl: h.videos?.medium?.thumbnail || h.videos?.small?.thumbnail || '',
+        videoUrl: h.videos?.medium?.url || h.videos?.small?.url || '',
+        duration: h.duration,
+        attribution: `Video by ${h.user || 'Creator'} on Pixabay`,
+      }))
+      .filter((item) => Boolean(item.videoUrl));
+  };
+
+  try {
+    if (pexelsKey) {
+      try {
+        const items = await searchPexels();
+        res.json({ configured: true, provider: 'Pexels', items });
+        return;
+      } catch (pexelsErr) {
+        if (!pixabayKey) throw pexelsErr;
+        console.warn('[Stock] Pexels search failed, falling back to Pixabay:', pexelsErr);
+      }
+    }
+
+    const items = await searchPixabay();
     res.json({ configured: true, provider: 'Pixabay', items });
   } catch (err) {
     res.status(502).json({
       configured: true,
       error: err instanceof Error ? err.message : 'Stock search request failed.',
       items: [],
+    });
+  }
+});
+
+const ALLOWED_STOCK_HOSTS = [
+  'pexels.com',
+  'pixabay.com',
+  'vimeocdn.com',
+];
+
+function isAllowedStockUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_STOCK_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/stock/import', async (req, res) => {
+  try {
+    const { videoUrl, title = 'Stock Clip' } = req.body as { videoUrl?: string; title?: string };
+    if (!videoUrl || !isAllowedStockUrl(videoUrl)) {
+      res.status(400).json({ error: 'Valid HTTPS Pexels or Pixabay video URL is required.' });
+      return;
+    }
+    if (!ffmpegCaps.ffmpegAvailable || !ffmpegCaps.ffprobeAvailable) {
+      res.status(503).json({ error: 'FFmpeg/FFprobe binary is not available on this server.' });
+      return;
+    }
+
+    const upstream = await fetch(videoUrl);
+    if (!upstream.ok) {
+      res.status(502).json({ error: `Failed to download stock video (${upstream.status}).` });
+      return;
+    }
+
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.byteLength < 1024 || buf.byteLength > 80 * 1024 * 1024) {
+      res.status(400).json({ error: 'Stock clip size is out of supported range (1KB - 80MB).' });
+      return;
+    }
+
+    ensureDirectories();
+    const filename = `stock_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp4`;
+    const filePath = path.join(UPLOADS_DIR, filename);
+    fs.writeFileSync(filePath, buf);
+
+    const probe = await probeMedia(filePath);
+    const thumbName = `${filename}.jpg`;
+    const thumbPath = path.join(UPLOADS_DIR, thumbName);
+    const hasThumb = await extractThumbnail(filePath, thumbPath, Math.min(0.5, probe.duration / 3));
+    const audioStats = probe.hasAudio ? await analyzeAudioWaveformAndBeats(filePath) : undefined;
+
+    const safeTitle = title.replace(/[^a-zA-Z0-9 ._-]+/g, '').trim() || 'Stock Clip';
+    const asset: MediaAsset = {
+      id: `broll-stock-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      name: safeTitle.endsWith('.mp4') ? safeTitle : `${safeTitle}.mp4`,
+      kind: 'video',
+      url: `/api/media/file/${filename}`,
+      thumbnailUrl: hasThumb ? `/api/media/file/${thumbName}` : undefined,
+      duration: probe.duration,
+      width: probe.width,
+      height: probe.height,
+      fps: probe.fps,
+      hasAudio: probe.hasAudio,
+      waveform: audioStats?.waveform,
+      beats: audioStats?.beats,
+      source: 'upload',
+      sizeBytes: probe.sizeBytes,
+      mimeType: 'video/mp4',
+    };
+
+    res.json({ asset });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to import stock clip.',
     });
   }
 });
@@ -655,6 +782,11 @@ app.post('/api/export/start', (req, res) => {
 
   if (!project || !settings) {
     res.status(400).json({ error: 'Project and export settings are required.' });
+    return;
+  }
+
+  if (!ffmpegCaps.ffmpegAvailable || !ffmpegCaps.ffprobeAvailable) {
+    res.status(503).json({ error: 'FFmpeg render engine is not installed on this server.' });
     return;
   }
 
@@ -779,10 +911,17 @@ app.use((err: unknown, req: express.Request, res: express.Response, _next: expre
 });
 
 async function startServer() {
-  // Pre-warm real sample MP4 assets in background
-  ensureSampleAssets().catch((err) => {
-    console.warn('Sample MP4 warm-up skipped:', err);
-  });
+  ffmpegCaps = await checkFfmpegCapabilities();
+  console.log(
+    `[Startup] FFmpeg=${ffmpegCaps.ffmpegAvailable} FFprobe=${ffmpegCaps.ffprobeAvailable} Gemini=${isGeminiConfigured()} Mode=${process.env.NODE_ENV || 'development'}`,
+  );
+
+  // Pre-warm real sample MP4 assets in background when FFmpeg is available
+  if (ffmpegCaps.ffmpegAvailable) {
+    ensureSampleAssets().catch((err) => {
+      console.warn('Sample MP4 warm-up skipped:', err);
+    });
+  }
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -799,7 +938,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ReferenceCut AI server running at http://localhost:${PORT}`);
+    console.log(`ReferenceCut AI server running at http://0.0.0.0:${PORT}`);
   });
 }
 

@@ -27,6 +27,33 @@ export function ensureDirectories(): void {
   }
 }
 
+export async function checkFfmpegCapabilities(): Promise<{
+  ffmpegAvailable: boolean;
+  ffprobeAvailable: boolean;
+  ffmpegVersion?: string;
+}> {
+  let ffmpegAvailable = false;
+  let ffprobeAvailable = false;
+  let ffmpegVersion: string | undefined;
+
+  try {
+    const { stdout } = await execFileAsync('ffmpeg', ['-version']);
+    ffmpegAvailable = true;
+    ffmpegVersion = stdout.split('\n')[0]?.trim();
+  } catch {
+    ffmpegAvailable = false;
+  }
+
+  try {
+    await execFileAsync('ffprobe', ['-version']);
+    ffprobeAvailable = true;
+  } catch {
+    ffprobeAvailable = false;
+  }
+
+  return { ffmpegAvailable, ffprobeAvailable, ffmpegVersion };
+}
+
 export function cleanupOldTempFiles(maxAgeMs = 4 * 60 * 60 * 1000): void {
   const now = Date.now();
   for (const dir of [UPLOADS_DIR, EXPORTS_DIR]) {
