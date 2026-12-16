@@ -1,0 +1,6 @@
+{
+  "name": "ReferenceCut AI",
+  "description": "AI-powered reference-style video editing studio with scene analysis, automatic assembly, multi-track timeline editing, keyframe animation, color grading, and watermark-free MP4 export.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
