@@ -13,6 +13,8 @@ Never place API keys inside frontend code (`src/`) or Android APK assets. Config
 | `PIXABAY_API_KEY` | Optional | Enables licensed Pixabay stock video search & import (also acts as fallback if Pexels fails) |
 | `PORT` | Auto-injected | Listening port (defaults to `3000`, uses host `PORT` automatically) |
 | `NODE_ENV` | `production` | Serves the compiled React bundle + Express API routes |
+| `MAX_PROJECT_STORAGE_GB` | Optional | Project storage cap up to `100` GB (bounded by host free disk space); supports resumable chunked uploads |
+| `S3_BUCKET` / `S3_ENDPOINT` / `S3_REGION` | Optional | Optional S3-compatible object storage endpoint configuration |
 
 ## 2. Option A — Deploy via Docker (Render, Railway, Fly.io, Google Cloud Run)
 

@@ -1,22 +1,28 @@
 import { useState } from 'react';
-import { Copy, Download, Film, Plus, Search, Trash2 } from 'lucide-react';
+import { Copy, Download, Film, History, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { Project } from '../engine/types';
 import { formatTimecode, getProjectDuration } from '../engine/timelineMath';
 
 interface LibraryViewProps {
   projects: Project[];
+  lastAutoSavedAt?: string;
   onOpenProject: (projectId: string) => void;
   onDuplicateProject: (projectId: string) => void;
   onDeleteProject: (projectId: string) => void;
+  onSaveSnapshot: (projectId: string) => void;
+  onRestoreSnapshot: (projectId: string, snapshotId: string) => void;
   onExportProjectFile: (project: Project) => void;
   onCreateProject: () => void;
 }
 
 export function LibraryView({
   projects,
+  lastAutoSavedAt,
   onOpenProject,
   onDuplicateProject,
   onDeleteProject,
+  onSaveSnapshot,
+  onRestoreSnapshot,
   onExportProjectFile,
   onCreateProject,
 }: LibraryViewProps) {
@@ -33,9 +39,10 @@ export function LibraryView({
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 pb-24 md:pb-12">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#F1F3F8]">Project Library</h1>
-          <p className="text-sm text-slate-400 mt-1">
-            All editable timelines, extracted blueprints, and project files saved locally on your device.
+          <h1 className="text-2xl font-bold rc-text">My Projects &amp; Recovery</h1>
+          <p className="text-sm rc-text-muted mt-1">
+            Auto-saved locally &amp; synced to server. Save manual recovery snapshots before major edits.
+            {lastAutoSavedAt ? ` · Last auto-save: ${new Date(lastAutoSavedAt).toLocaleTimeString()}` : ''}
           </p>
         </div>
         <button
@@ -51,18 +58,18 @@ export function LibraryView({
       {/* Filter & Search Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <Search className="w-4 h-4 rc-text-muted absolute left-3.5 top-1/2 -translate-y-1/2" aria-hidden="true" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search projects..."
             aria-label="Search projects"
-            className="w-full min-h-[42px] pl-10 pr-4 rounded-xl bg-[#12141B] border border-[#262A38] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+            className="w-full min-h-[42px] pl-10 pr-4 rounded-xl rc-input text-sm"
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#12141B] border border-[#262A38] self-start">
+        <div className="flex items-center gap-1 p-1 rounded-xl rc-surface self-start">
           {(['all', '16:9', '9:16', '1:1'] as const).map((ratio) => (
             <button
               key={ratio}
@@ -71,7 +78,7 @@ export function LibraryView({
               className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                 ratioFilter === ratio
                   ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-white'
+                  : 'rc-text-muted hover:rc-text'
               }`}
             >
               {ratio === 'all' ? 'All Formats' : ratio}
@@ -81,22 +88,23 @@ export function LibraryView({
       </div>
 
       {filtered.length === 0 ? (
-        <div className="rounded-2xl bg-[#12141B] border border-[#262A38] p-12 text-center space-y-3">
-          <Film className="w-8 h-8 text-slate-500 mx-auto" />
-          <p className="text-sm font-medium text-slate-200">No matching projects found</p>
-          <p className="text-xs text-slate-400">Try clearing your search or create a new editing project.</p>
+        <div className="rounded-2xl rc-surface p-12 text-center space-y-3">
+          <Film className="w-8 h-8 rc-text-muted mx-auto" />
+          <p className="text-sm font-medium rc-text">No matching projects found</p>
+          <p className="text-xs rc-text-muted">Try clearing your search or create a new editing project.</p>
         </div>
       ) : (
-        <div className="rounded-2xl bg-[#12141B] border border-[#262A38] divide-y divide-[#1F2330] overflow-hidden">
+        <div className="rounded-2xl rc-surface divide-y rc-divider overflow-hidden">
           {filtered.map((proj) => {
             const dur = getProjectDuration(proj.clips, proj.captions);
+            const snapshots = proj.snapshots || [];
             return (
               <div
                 key={proj.id}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[#161922] transition-colors"
+                className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-blue-600/5 transition-colors"
               >
                 <div className="flex items-center gap-4 min-w-0">
-                  <div className="w-20 h-12 rounded-lg bg-[#0F1117] overflow-hidden shrink-0 flex items-center justify-center border border-[#262A38]">
+                  <div className="w-20 h-12 rounded-lg rc-elevated overflow-hidden shrink-0 flex items-center justify-center">
                     {proj.thumbnailUrl ? (
                       <img
                         src={proj.thumbnailUrl}
@@ -105,22 +113,28 @@ export function LibraryView({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <Film className="w-4 h-4 text-slate-600" />
+                      <Film className="w-4 h-4 rc-text-muted" />
                     )}
                   </div>
                   <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-white truncate">{proj.name}</h3>
-                    <p className="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold rc-text truncate">{proj.name}</h3>
+                    <p className="text-xs rc-text-muted mt-0.5 flex flex-wrap items-center gap-2">
                       <span>{proj.aspectRatio}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{formatTimecode(dur)}</span>
                       <span aria-hidden="true">·</span>
                       <span>{proj.clips.length} timeline clips</span>
+                      {snapshots.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-blue-500">{snapshots.length} recovery snapshot(s)</span>
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => onOpenProject(proj.id)}
@@ -130,9 +144,43 @@ export function LibraryView({
                   </button>
                   <button
                     type="button"
+                    onClick={() => onSaveSnapshot(proj.id)}
+                    title="Save recovery snapshot"
+                    className="min-h-[40px] px-3 rounded-xl rc-btn-secondary text-xs font-medium flex items-center gap-1.5"
+                  >
+                    <History className="w-3.5 h-3.5 text-blue-500" />
+                    Snapshot
+                  </button>
+                  {snapshots.length > 0 && (
+                    <div className="flex items-center gap-1">
+                      <select
+                        aria-label={`Restore snapshot for ${proj.name}`}
+                        defaultValue=""
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            onRestoreSnapshot(proj.id, e.target.value);
+                            e.target.value = '';
+                          }
+                        }}
+                        className="min-h-[40px] px-2.5 rounded-xl rc-input text-xs"
+                      >
+                        <option value="" disabled>
+                          Restore ({snapshots.length})...
+                        </option>
+                        {snapshots.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {new Date(s.savedAt).toLocaleTimeString()} · {s.clipCount} clips
+                          </option>
+                        ))}
+                      </select>
+                      <RotateCcw className="w-3.5 h-3.5 rc-text-muted hidden sm:block" aria-hidden="true" />
+                    </div>
+                  )}
+                  <button
+                    type="button"
                     onClick={() => onDuplicateProject(proj.id)}
                     aria-label={`Duplicate ${proj.name}`}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#191C26] hover:bg-[#232838] text-slate-300"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl rc-btn-secondary"
                   >
                     <Copy className="w-4 h-4" />
                   </button>
@@ -140,7 +188,7 @@ export function LibraryView({
                     type="button"
                     onClick={() => onExportProjectFile(proj)}
                     aria-label={`Export JSON for ${proj.name}`}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#191C26] hover:bg-[#232838] text-slate-300"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl rc-btn-secondary"
                   >
                     <Download className="w-4 h-4" />
                   </button>
@@ -148,7 +196,7 @@ export function LibraryView({
                     type="button"
                     onClick={() => onDeleteProject(proj.id)}
                     aria-label={`Delete ${proj.name}`}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#191C26] hover:text-red-400 text-slate-300"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl rc-btn-secondary hover:text-red-400"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

@@ -56,7 +56,18 @@ export interface TutorialSubtitleCue {
 }
 
 export interface TutorialPracticeTarget {
-  screen: 'home' | 'ai-studio' | 'editor' | 'library' | 'settings';
+  screen:
+    | 'home'
+    | 'ai-studio'
+    | 'editor'
+    | 'motion'
+    | 'documentary'
+    | 'typography'
+    | 'chat'
+    | 'audio'
+    | 'media'
+    | 'library'
+    | 'settings';
   aiStudioTab?: 'reference' | 'media' | 'voice' | 'assemble';
   editorInspectorTab?: 'transform' | 'motion' | 'effects' | 'color' | 'text' | 'audio';
   openExport?: boolean;
@@ -868,3 +879,47 @@ export function getAdjacentTutorials(
     next: idx < lessons.length - 1 ? lessons[idx + 1] : null,
   };
 }
+
+export interface MasterTutorialChapter {
+  id: string;
+  number: number;
+  startSec: number;
+  endSec: number;
+  title: string;
+  titleHi: string;
+  summaryHi: string;
+  targetScreen: 'home' | 'ai-studio' | 'editor' | 'motion' | 'documentary' | 'typography' | 'chat' | 'audio' | 'media' | 'library' | 'export';
+}
+
+export const MASTER_TUTORIAL_CHAPTERS: MasterTutorialChapter[] = [
+  { id: 'ch-01', number: 1, startSec: 0, endSec: 6, title: 'App Overview & Dual Theme', titleHi: 'ऐप का परिचय और डार्क/लाइट थीम', summaryHi: 'ReferenceCut AI का पूरा इंटरफेस और आसान स्टूडियो नेविगेशन।', targetScreen: 'home' },
+  { id: 'ch-02', number: 2, startSec: 6, endSec: 12, title: 'Uploading Reference Videos', titleHi: 'रेफरेंस वीडियो अपलोड करना', summaryHi: 'एक या कई रेफरेंस वीडियो जोड़ें और सैंपल क्लिप्स आज़माएं।', targetScreen: 'ai-studio' },
+  { id: 'ch-03', number: 3, startSec: 12, endSec: 18, title: 'AI Style & Reference Copying', titleHi: 'AI रेफरेंस कॉपी और ब्लूप्रिंट', summaryHi: 'कट्स, ज़ूम, बीट और कलर ग्रेड निकालकर अपनी फुटेज पर लागू करें।', targetScreen: 'ai-studio' },
+  { id: 'ch-04', number: 4, startSec: 18, endSec: 24, title: 'Resumable Chunked Upload', titleHi: 'बड़ी फाइलों का पॉज़/रिज़्यूम अपलोड', summaryHi: 'बिना क्रैश हुए बड़ी वीडियो और मल्टी-फाइल अपलोड करें।', targetScreen: 'media' },
+  { id: 'ch-05', number: 5, startSec: 24, endSec: 30, title: 'Multi-Track Timeline Editor', titleHi: 'मल्टी-ट्रैक टाइमलाइन एडिटर', summaryHi: 'V1, V2 B-Roll, Text, Voice और Music ट्रैक्स पर काम करें।', targetScreen: 'editor' },
+  { id: 'ch-06', number: 6, startSec: 30, endSec: 36, title: 'Cut, Split, Trim & Reorder', titleHi: 'कट, स्प्लिट, ट्रिम और क्लिप ड्रैग', summaryHi: 'प्लेहेड पर क्लिप काटें, ट्रिम करें और ट्रैक के बीच मूव करें।', targetScreen: 'editor' },
+  { id: 'ch-07', number: 7, startSec: 36, endSec: 42, title: 'Crop, Rotate, Flip & Speed', titleHi: 'क्रॉप, रोटेट, फ्लिप, स्पीड व फ्रीज़', summaryHi: 'स्लो/फास्ट मोशन, रिवर्स और फ्रीज़ फ्रेम टूल्स।', targetScreen: 'editor' },
+  { id: 'ch-08', number: 8, startSec: 42, endSec: 48, title: 'Effects & Chroma Key', titleHi: 'ब्लर, ग्लो, ग्रेन और ग्रीन स्क्रीन', summaryHi: 'Chroma Key से बैकग्राउंड हटाएं और Blur/Glow/Shake लगाएं।', targetScreen: 'editor' },
+  { id: 'ch-09', number: 9, startSec: 48, endSec: 54, title: 'Color Grading & LUTs', titleHi: 'सिनेमैटिक कलर ग्रेडिंग और शार्पनिंग', summaryHi: 'Film LUTs, Contrast, Exposure, Temperature और Sharpen।', targetScreen: 'editor' },
+  { id: 'ch-10', number: 10, startSec: 54, endSec: 60, title: 'Motion Graphics Studio', titleHi: 'मोशन ग्राफिक्स और इंट्रो/आउट्रो', summaryHi: 'एनिमेटेड टाइटल, लोअर थर्ड, चार्ट और लोगो रिवील।', targetScreen: 'motion' },
+  { id: 'ch-11', number: 11, startSec: 60, endSec: 66, title: 'Documentary Maker', titleHi: 'डॉक्यूमेंट्री मेकर और टाइमलाइन', summaryHi: 'AI स्क्रिप्ट, हिस्टोरिकल टाइमलाइन और डॉक्यूमेंट्री असेंबली।', targetScreen: 'documentary' },
+  { id: 'ch-12', number: 12, startSec: 66, endSec: 72, title: 'Typography & Hindi Fonts', titleHi: 'टाइपोग्राफी स्टूडियो और हिंदी फॉन्ट्स', summaryHi: 'हिंदी व कस्टम TTF/OTF फॉन्ट्स, ग्रेडिएंट और काइनेटिक टेक्स्ट।', targetScreen: 'typography' },
+  { id: 'ch-13', number: 13, startSec: 72, endSec: 78, title: 'Voice, STT & AI TTS', titleHi: 'आवाज़ रिकॉर्डिंग, ट्रांसक्रिप्शन व AI वॉयस', summaryHi: 'माइक रिकॉर्डिंग, स्क्रिप्ट कन्वर्जन और AI नैरेशन।', targetScreen: 'audio' },
+  { id: 'ch-14', number: 14, startSec: 78, endSec: 84, title: 'Audio Cleanup & Beat Sync', titleHi: 'नॉइज़ रिडक्शन और म्यूज़िक बीट सिंक', summaryHi: 'बैकग्राउंड शोर हटाएं और बीट पर क्लिप्स सिंक करें।', targetScreen: 'audio' },
+  { id: 'ch-15', number: 15, startSec: 84, endSec: 90, title: 'Subtitles & .SRT Export', titleHi: 'ऑटो सबटाइटल्स और .SRT एक्सपोर्ट', summaryHi: 'एनिमेटेड कैप्शन जोड़ें और SRT फाइल सेव करें।', targetScreen: 'editor' },
+  { id: 'ch-16', number: 16, startSec: 90, endSec: 96, title: 'AI Chat Video Creator', titleHi: 'AI चैट से पूरा वीडियो एडिट करें', summaryHi: 'चैट में कमांड दें, प्रीव्यू देखें और एक क्लिक में लागू करें।', targetScreen: 'chat' },
+  { id: 'ch-17', number: 17, startSec: 96, endSec: 102, title: 'Media Library & Storage', titleHi: 'मीडिया लाइब्रेरी और स्टोरेज कोटा', summaryHi: 'सभी अपलोडेड क्लिप्स, फॉन्ट्स और डिस्क स्पेस मैनेज करें।', targetScreen: 'media' },
+  { id: 'ch-18', number: 18, startSec: 102, endSec: 108, title: '480p–4K MP4 & MOV Export', titleHi: '4K तक MP4 और MOV एक्सपोर्ट', summaryHi: '480p, 720p, 1080p, 2K या 4K में बिना वॉटरमार्क एक्सपोर्ट करें।', targetScreen: 'export' },
+];
+
+export const MASTER_TUTORIAL_META = {
+  id: 'master-studio-guide',
+  slug: 'master_studio_guide',
+  title: 'ReferenceCut AI Complete Studio Masterclass (All 18 Workflows)',
+  titleHi: 'ReferenceCut AI कम्प्लीट स्टूडियो मास्टरक्लास (18 अध्याय एक वीडियो में)',
+  videoUrl: '/tutorials/master_studio_guide.mp4',
+  posterUrl: '/tutorials/master_studio_guide.jpg',
+  vttUrl: '/tutorials/master_studio_guide.vtt',
+  durationSec: 108,
+};
+

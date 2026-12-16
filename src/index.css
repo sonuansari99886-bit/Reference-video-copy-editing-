@@ -1,17 +1,49 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Light Studio Palette (Studio Daylight Slate) */
+    --bg-canvas: #F4F6FA;
+    --bg-surface: #FFFFFF;
+    --bg-elevated: #EDF1F8;
+    --bg-input: #F8FAFC;
+    --bg-hover: #E4EAF4;
+    --border-subtle: #D8E0ED;
+    --border-strong: #BCC8DC;
+    --text-primary: #0F172A;
+    --text-secondary: #334155;
+    --text-muted: #64748B;
+    --scroll-track: #E8EDF6;
+    --scroll-thumb: #BAC5D8;
+  }
+
+  html.dark {
+    /* Dark Studio Palette (Cinema Obsidian) */
+    --bg-canvas: #0B0C10;
+    --bg-surface: #12141B;
+    --bg-elevated: #171A23;
+    --bg-input: #0F1117;
+    --bg-hover: #1E2230;
+    --border-subtle: #242836;
+    --border-strong: #32384C;
+    --text-primary: #F1F3F8;
+    --text-secondary: #CBD5E1;
+    --text-muted: #94A3B8;
+    --scroll-track: #0F1117;
+    --scroll-thumb: #272B3A;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #0B0C10;
-    color: #F1F3F8;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     overflow-x: hidden;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -24,6 +56,62 @@
   }
 }
 
+/* Theme semantic surfaces used cleanly across all 12 studio screens */
+.rc-canvas {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.rc-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.rc-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.rc-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.rc-input:focus {
+  outline: none;
+  border-color: #3B82F6;
+}
+
+.rc-text {
+  color: var(--text-primary);
+}
+
+.rc-text-secondary {
+  color: var(--text-secondary);
+}
+
+.rc-text-muted {
+  color: var(--text-muted);
+}
+
+.rc-divider {
+  border-color: var(--border-subtle);
+}
+
+.rc-btn-secondary {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.rc-btn-secondary:hover {
+  background-color: var(--bg-hover);
+}
+
 /* Studio scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
@@ -31,24 +119,20 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #0F1117;
+  background: var(--scroll-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #272B3A;
+  background: var(--scroll-thumb);
   border-radius: 4px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #3A4056;
-}
-
-/* Range input styling for precision NLE sliders */
+/* Precision NLE sliders */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   height: 4px;
-  background: #262A38;
+  background: var(--border-strong);
   border-radius: 9999px;
   outline: none;
 }
@@ -60,7 +144,7 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   height: 14px;
   border-radius: 9999px;
   background: #3B82F6;
-  border: 2px solid #F1F3F8;
+  border: 2px solid #FFFFFF;
   cursor: pointer;
   transition: transform 0.15s ease;
 }

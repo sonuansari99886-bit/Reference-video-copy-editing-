@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Copy,
+  Crop,
   Download,
   Eye,
   EyeOff,
   Film,
+  FlipHorizontal,
+  FlipVertical,
   Gauge,
   HelpCircle,
   KeyRound,
@@ -14,10 +17,12 @@ import {
   Play,
   Plus,
   Redo2,
+  RotateCcw,
   Scissors,
   SkipBack,
   SkipForward,
   Sliders,
+  Snowflake,
   Trash2,
   Type,
   Undo2,
@@ -28,6 +33,7 @@ import {
 import type {
   AspectRatio,
   EasingType,
+  EffectPreset,
   KeyframeProperty,
   MediaAsset,
   Project,
@@ -43,7 +49,8 @@ import {
   snapTimeToBeats,
   splitClipAtTime,
 } from '../engine/timelineMath';
-import { uploadMediaFile } from '../utils/api';
+import { reorderClipTrack, trimSilencesFromProject } from '../engine/projectOps';
+import { chunkedUploadManager } from '../utils/chunkedUpload';
 import { VideoPreviewCanvas } from './VideoPreviewCanvas';
 
 export type EditorInspectorTab = 'transform' | 'motion' | 'effects' | 'color' | 'text' | 'audio';
@@ -115,6 +122,7 @@ export function TimelineEditor({
   const [future, setFuture] = useState<Project[]>([]);
   const [showAddMediaMenu, setShowAddMediaMenu] = useState(false);
   const [uploadingClip, setUploadingClip] = useState(false);
+  const [editorNotice, setEditorNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragStateRef = useRef<{
@@ -314,11 +322,22 @@ export function TimelineEditor({
   const handleUploadClip = async (file: File) => {
     setUploadingClip(true);
     try {
-      const asset = await uploadMediaFile(file, file.name, 'upload');
+      const asset = await chunkedUploadManager.enqueueAndUpload(file, 'upload');
       appendAssetToTimeline(asset);
     } finally {
       setUploadingClip(false);
     }
+  };
+
+  const handleTrimSilences = () => {
+    const res = trimSilencesFromProject(project, 0.25);
+    if (res.removedSec <= 0) {
+      setEditorNotice('Timeline is already tightly packed with no silence gaps > 0.25s.');
+    } else {
+      commitChange(() => res.project);
+      setEditorNotice(`Trimmed ${res.removedSec.toFixed(2)}s of dead-air silence gaps across tracks.`);
+    }
+    setTimeout(() => setEditorNotice(null), 3500);
   };
 
   const addKeyframeAtPlayhead = (property: KeyframeProperty, value: number) => {
@@ -520,6 +539,18 @@ export function TimelineEditor({
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  const frameSec = 1 / (project.fps || 30);
+                  setCurrentTime((t) => Math.max(0, Number((t - frameSec).toFixed(3))));
+                }}
+                aria-label="Step back one frame"
+                title="Previous frame (-1f)"
+                className="min-h-[38px] px-2 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#191C26] text-[11px] font-mono"
+              >
+                -1f
+              </button>
+              <button
+                type="button"
                 onClick={() => setIsPlaying((p) => !p)}
                 aria-label={isPlaying ? 'Pause playback' : 'Play timeline'}
                 title="वीडियो चलाएं या रोकें (Space)"
@@ -530,9 +561,21 @@ export function TimelineEditor({
               </button>
               <button
                 type="button"
-                onClick={() => setCurrentTime((t) => Math.min(duration, Number((t + 0.1).toFixed(2))))}
+                onClick={() => {
+                  const frameSec = 1 / (project.fps || 30);
+                  setCurrentTime((t) => Math.min(duration, Number((t + frameSec).toFixed(3))));
+                }}
+                aria-label="Step forward one frame"
+                title="Next frame (+1f)"
+                className="min-h-[38px] px-2 flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#191C26] text-[11px] font-mono"
+              >
+                +1f
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrentTime((t) => Math.min(duration, Number((t + 0.5).toFixed(2))))}
                 aria-label="Step forward"
-                title="0.1 सेकंड आगे बढ़ाएं"
+                title="0.5 सेकंड आगे बढ़ाएं"
                 className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-[#191C26]"
               >
                 <SkipForward className="w-4 h-4" />
@@ -714,6 +757,95 @@ export function TimelineEditor({
                         </div>
                       </div>
                     )}
+
+                    {/* Flip, Crop & Reorder Track */}
+                    <div className="pt-3 border-t border-[#1F2330] space-y-3">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedClip({ flipX: !selectedClip.flipX })}
+                          className={`min-h-[36px] px-2.5 rounded-lg border text-xs flex items-center justify-center gap-1.5 ${
+                            selectedClip.flipX
+                              ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                              : 'bg-[#0F1117] border-[#262A38] text-slate-300'
+                          }`}
+                        >
+                          <FlipHorizontal className="w-3.5 h-3.5" /> Flip H
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateSelectedClip({ flipY: !selectedClip.flipY })}
+                          className={`min-h-[36px] px-2.5 rounded-lg border text-xs flex items-center justify-center gap-1.5 ${
+                            selectedClip.flipY
+                              ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                              : 'bg-[#0F1117] border-[#262A38] text-slate-300'
+                          }`}
+                        >
+                          <FlipVertical className="w-3.5 h-3.5" /> Flip V
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="text-xs font-semibold text-slate-400 flex items-center gap-1.5">
+                          <Crop className="w-3.5 h-3.5" /> Crop Frame Width / Height
+                        </span>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-slate-400">
+                              Width ({Math.round((selectedClip.crop?.width ?? 1) * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0.3}
+                              max={1}
+                              step={0.05}
+                              value={selectedClip.crop?.width ?? 1}
+                              onChange={(e) => {
+                                const w = Number(e.target.value);
+                                const prev = selectedClip.crop || { x: 0, y: 0, width: 1, height: 1 };
+                                updateSelectedClip({ crop: { ...prev, width: w, x: Number(((1 - w) / 2).toFixed(2)) } });
+                              }}
+                              className="w-full studio-slider"
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-slate-400">
+                              Height ({Math.round((selectedClip.crop?.height ?? 1) * 100)}%)
+                            </span>
+                            <input
+                              type="range"
+                              min={0.3}
+                              max={1}
+                              step={0.05}
+                              value={selectedClip.crop?.height ?? 1}
+                              onChange={(e) => {
+                                const h = Number(e.target.value);
+                                const prev = selectedClip.crop || { x: 0, y: 0, width: 1, height: 1 };
+                                updateSelectedClip({ crop: { ...prev, height: h, y: Number(((1 - h) / 2).toFixed(2)) } });
+                              }}
+                              className="w-full studio-slider"
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      <label className="block space-y-1">
+                        <span className="text-xs text-slate-400">Move Clip to Track</span>
+                        <select
+                          value={selectedClip.trackId}
+                          onChange={(e) =>
+                            commitChange((prev) => reorderClipTrack(prev, selectedClip.id, e.target.value))
+                          }
+                          className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#0F1117] border border-[#262A38] text-xs text-white"
+                        >
+                          {project.tracks.map((tr) => (
+                            <option key={tr.id} value={tr.id}>
+                              {tr.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
                   </div>
                 )}
 
@@ -788,6 +920,40 @@ export function TimelineEditor({
                           Smooth Zoom Out
                         </button>
                       </div>
+                    </div>
+
+                    {/* Reverse & Freeze Frame */}
+                    <div className="pt-2 border-t border-[#1F2330] grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => updateSelectedClip({ reversed: !selectedClip.reversed })}
+                        className={`min-h-[38px] px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 ${
+                          selectedClip.reversed
+                            ? 'bg-blue-600/20 border-blue-500 text-blue-300'
+                            : 'bg-[#0F1117] border-[#262A38] text-slate-300'
+                        }`}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Reverse Clip
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof selectedClip.freezeAt === 'number') {
+                            updateSelectedClip({ freezeAt: undefined });
+                          } else {
+                            const localT = Math.max(0, Math.min(selectedClip.duration, currentTime - selectedClip.startTime));
+                            updateSelectedClip({ freezeAt: Number(localT.toFixed(2)) });
+                          }
+                        }}
+                        className={`min-h-[38px] px-3 rounded-xl border text-xs flex items-center justify-center gap-1.5 ${
+                          typeof selectedClip.freezeAt === 'number'
+                            ? 'bg-cyan-600/20 border-cyan-500 text-cyan-300'
+                            : 'bg-[#0F1117] border-[#262A38] text-slate-300'
+                        }`}
+                      >
+                        <Snowflake className="w-3.5 h-3.5" />
+                        {typeof selectedClip.freezeAt === 'number' ? `Frozen @ ${selectedClip.freezeAt}s` : 'Freeze Frame'}
+                      </button>
                     </div>
                   </div>
                 )}
@@ -883,6 +1049,96 @@ export function TimelineEditor({
                         </div>
                       )}
                     </div>
+
+                    {/* Visual Effects & Chroma Key */}
+                    <div className="pt-2 border-t border-[#1F2330] space-y-3">
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-1">
+                          <span className="text-xs text-slate-400">Visual Effect</span>
+                          <select
+                            value={selectedClip.effectPreset || 'none'}
+                            onChange={(e) => updateSelectedClip({ effectPreset: e.target.value as EffectPreset })}
+                            className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#0F1117] border border-[#262A38] text-xs text-white"
+                          >
+                            <option value="none">None</option>
+                            <option value="blur">Soft Blur</option>
+                            <option value="glow">Cinematic Glow</option>
+                            <option value="film-grain">35mm Film Grain</option>
+                            <option value="camera-shake">Camera Shake</option>
+                            <option value="motion-blur">Motion Blur</option>
+                          </select>
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs text-slate-400">
+                            Intensity ({selectedClip.effectIntensity ?? 50}%)
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={selectedClip.effectIntensity ?? 50}
+                            onChange={(e) => updateSelectedClip({ effectIntensity: Number(e.target.value) })}
+                            className="w-full studio-slider mt-2.5"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="rounded-xl bg-[#0F1117] border border-[#262A38] p-3 space-y-2">
+                        <label className="flex items-center justify-between text-xs cursor-pointer">
+                          <span className="font-semibold text-slate-300">Chroma Key (Green Screen)</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedClip.chromaKey?.enabled)}
+                            onChange={(e) =>
+                              updateSelectedClip({
+                                chromaKey: {
+                                  enabled: e.target.checked,
+                                  color: selectedClip.chromaKey?.color || '#00FF00',
+                                  similarity: selectedClip.chromaKey?.similarity || 0.22,
+                                  blend: selectedClip.chromaKey?.blend || 0.08,
+                                },
+                              })
+                            }
+                            className="accent-blue-600"
+                          />
+                        </label>
+                        {selectedClip.chromaKey?.enabled && (
+                          <div className="grid grid-cols-2 gap-2 pt-1">
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">Key Color</span>
+                              <input
+                                type="color"
+                                value={selectedClip.chromaKey.color}
+                                onChange={(e) =>
+                                  updateSelectedClip({
+                                    chromaKey: { ...selectedClip.chromaKey!, color: e.target.value },
+                                  })
+                                }
+                                className="w-full h-8 rounded bg-[#12141B] border border-[#262A38]"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <span className="text-[11px] text-slate-400">
+                                Similarity ({Math.round(selectedClip.chromaKey.similarity * 100)}%)
+                              </span>
+                              <input
+                                type="range"
+                                min={0.05}
+                                max={0.5}
+                                step={0.02}
+                                value={selectedClip.chromaKey.similarity}
+                                onChange={(e) =>
+                                  updateSelectedClip({
+                                    chromaKey: { ...selectedClip.chromaKey!, similarity: Number(e.target.value) },
+                                  })
+                                }
+                                className="w-full studio-slider mt-2"
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -942,6 +1198,26 @@ export function TimelineEditor({
                         />
                       </label>
                     ))}
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="text-slate-400">Sharpen Detail</span>
+                        <span className="font-mono text-slate-200 tabular-nums">
+                          {selectedClip.colorGrade.sharpen || 0}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={selectedClip.colorGrade.sharpen || 0}
+                        onChange={(e) =>
+                          updateSelectedClip({
+                            colorGrade: { ...selectedClip.colorGrade, sharpen: Number(e.target.value) },
+                          })
+                        }
+                        className="w-full studio-slider"
+                      />
+                    </label>
                   </div>
                 )}
 
@@ -1118,6 +1394,42 @@ export function TimelineEditor({
                       </label>
                     ))}
 
+                    {/* Audio Cleanup */}
+                    <div className="pt-2 border-t border-[#1F2330] space-y-2">
+                      <span className="text-xs font-semibold text-slate-300">Audio Cleanup Filters</span>
+                      <div className="space-y-1.5">
+                        {(
+                          [
+                            ['noiseReduction', 'Background Noise Reduction'],
+                            ['voiceEnhance', 'Vocal Clarity Boost'],
+                            ['highpass', 'Low-Rumble Highpass Filter'],
+                          ] as const
+                        ).map(([k, label]) => (
+                          <label
+                            key={k}
+                            className="flex items-center justify-between text-xs bg-[#0F1117] px-3 py-2 rounded-lg cursor-pointer"
+                          >
+                            <span className="text-slate-300">{label}</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedClip.audioCleanup?.[k])}
+                              onChange={(e) =>
+                                updateSelectedClip({
+                                  audioCleanup: {
+                                    noiseReduction: Boolean(selectedClip.audioCleanup?.noiseReduction),
+                                    voiceEnhance: Boolean(selectedClip.audioCleanup?.voiceEnhance),
+                                    highpass: Boolean(selectedClip.audioCleanup?.highpass),
+                                    [k]: e.target.checked,
+                                  },
+                                })
+                              }
+                              className="accent-blue-600"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
                     {beats.length > 0 && (
                       <div className="pt-2 border-t border-[#1F2330] space-y-2">
                         <div className="text-xs text-slate-400">
@@ -1168,6 +1480,15 @@ export function TimelineEditor({
             </button>
             <button
               type="button"
+              onClick={handleTrimSilences}
+              title="Remove dead-air silent gaps across timeline tracks"
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#191C26] hover:bg-[#232838] text-xs text-slate-200 hidden sm:flex items-center gap-1"
+            >
+              <Scissors className="w-3.5 h-3.5 text-emerald-400" />
+              Trim Silences
+            </button>
+            <button
+              type="button"
               onClick={() => setShowBeginnerTips((v) => !v)}
               aria-pressed={showBeginnerTips}
               title="शुरुआती यूज़र्स के लिए हिंदी एडिटिंग गाइड दिखाएं/छिपाएं"
@@ -1180,6 +1501,9 @@ export function TimelineEditor({
               <HelpCircle className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">हिंदी टिप्स</span>
             </button>
+            {editorNotice && (
+              <span className="text-[11px] text-emerald-400 font-medium hidden md:inline">{editorNotice}</span>
+            )}
 
             {showAddMediaMenu && (
               <div className="absolute left-0 bottom-10 z-30 w-64 rounded-xl bg-[#171A23] border border-[#2B3042] p-2 shadow-2xl space-y-1.5">

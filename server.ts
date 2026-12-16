@@ -7,12 +7,17 @@ import { createServer as createViteServer } from 'vite';
 import {
   analyzeAudioWaveformAndBeats,
   checkFfmpegCapabilities,
+  CHUNKS_DIR,
   cleanupOldTempFiles,
+  DB_DIR,
   detectScenesAndFrames,
   ensureDirectories,
+  ensureMasterTutorialVideo,
   ensureSampleAssets,
   EXPORTS_DIR,
+  extractDocumentText,
   extractThumbnail,
+  getStorageQuotaInfo,
   probeMedia,
   renderProjectToMp4,
   resolveAssetPath,
@@ -22,22 +27,29 @@ import {
 import {
   analyzeReferenceWithGemini,
   buildHeuristicBlueprint,
+  chatEditWithGemini,
   generateSpeechWithGemini,
   isGeminiConfigured,
   planAiEditCopyWithGemini,
+  planDocumentaryWithGemini,
   suggestBrollWithGemini,
   transcribeAudioWithGemini,
 } from './server/gemini.ts';
 import { buildTimelineFromBlueprint } from './src/engine/timelineMath.ts';
+import { buildLocalChatEditPatch } from './src/engine/projectOps.ts';
 import { HINDI_TUTORIALS, type TutorialAvailability } from './src/engine/tutorials.ts';
 import type {
+  DocumentaryPlan,
+  DownloadHistoryItem,
   EditingIntensity,
   ExportSettings,
   MediaAsset,
   MediaKind,
   Project,
+  ProjectEditPatch,
   ReferenceBlueprint,
   RenderJobStatus,
+  UploadHistoryItem,
 } from './src/engine/types.ts';
 
 ensureDirectories();
@@ -53,6 +65,44 @@ let ffmpegCaps: { ffmpegAvailable: boolean; ffprobeAvailable: boolean; ffmpegVer
   ffmpegAvailable: false,
   ffprobeAvailable: false,
 };
+
+// Lightweight JSON persistence store inside DB_DIR
+const PROJECTS_DB_PATH = path.join(DB_DIR, 'projects.json');
+const HISTORY_DB_PATH = path.join(DB_DIR, 'history.json');
+
+function readJsonFile<T>(filePath: string, fallback: T): T {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  ensureDirectories();
+  const tmp = `${filePath}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+function recordUploadHistory(item: UploadHistoryItem): void {
+  const hist = readJsonFile<{ uploads: UploadHistoryItem[]; downloads: DownloadHistoryItem[] }>(HISTORY_DB_PATH, {
+    uploads: [],
+    downloads: [],
+  });
+  hist.uploads = [item, ...hist.uploads.filter((u) => u.id !== item.id)].slice(0, 100);
+  writeJsonAtomic(HISTORY_DB_PATH, hist);
+}
+
+function recordDownloadHistory(item: DownloadHistoryItem): void {
+  const hist = readJsonFile<{ uploads: UploadHistoryItem[]; downloads: DownloadHistoryItem[] }>(HISTORY_DB_PATH, {
+    uploads: [],
+    downloads: [],
+  });
+  hist.downloads = [item, ...hist.downloads].slice(0, 100);
+  writeJsonAtomic(HISTORY_DB_PATH, hist);
+}
 
 // Allow Capacitor Android WebView (https://localhost, capacitor://localhost) and web origins
 app.use((req, res, next) => {
@@ -79,12 +129,128 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Periodic temp cleanup
 setInterval(() => cleanupOldTempFiles(), 30 * 60 * 1000).unref();
 
-// Multer configuration with strict file validation
+function inferKindFromNameAndMime(name: string, mime: string): MediaKind | null {
+  const lower = name.toLowerCase();
+  const m = (mime || '').toLowerCase();
+  if (m.startsWith('video/') || /\.(mp4|mov|webm|mkv|avi|m4v)$/.test(lower)) return 'video';
+  if (m.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|aac|flac)$/.test(lower)) return 'audio';
+  if (m.startsWith('image/') || /\.(png|jpg|jpeg|webp|gif|bmp)$/.test(lower)) return 'image';
+  if (/\.(ttf|otf|woff2|woff)$/.test(lower) || m.includes('font')) return 'font';
+  if (/\.(txt|pdf|srt|vtt|md)$/.test(lower) || m === 'application/pdf' || m.startsWith('text/')) return 'document';
+  return null;
+}
+
+async function buildAssetFromDiskFile(params: {
+  filePath: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  source: MediaAsset['source'];
+  uploadId?: string;
+}): Promise<MediaAsset> {
+  const { filePath, originalName, mimeType, sizeBytes, source, uploadId } = params;
+  const filename = path.basename(filePath);
+  const kind = inferKindFromNameAndMime(originalName, mimeType) || 'video';
+
+  if (kind === 'font') {
+    const fontFamilyName = path.basename(originalName, path.extname(originalName)).replace(/[^a-zA-Z0-9 _-]+/g, '').trim() || 'CustomFont';
+    return {
+      id: `font-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: originalName,
+      kind: 'font',
+      url: `/api/media/file/${filename}`,
+      duration: 4,
+      source,
+      sizeBytes,
+      mimeType: mimeType || 'font/ttf',
+      fontFamilyName,
+      uploadId,
+      uploadedAt: new Date().toISOString(),
+    };
+  }
+
+  if (kind === 'document') {
+    const extractedText = extractDocumentText(filePath, originalName);
+    return {
+      id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: originalName,
+      kind: 'document',
+      url: `/api/media/file/${filename}`,
+      duration: 5,
+      source,
+      sizeBytes,
+      mimeType: mimeType || 'text/plain',
+      extractedText,
+      uploadId,
+      uploadedAt: new Date().toISOString(),
+    };
+  }
+
+  let duration = 5;
+  let width = 1280;
+  let height = 720;
+  let fps = 30;
+  let hasAudio = kind === 'audio';
+  let thumbnailUrl: string | undefined;
+  let waveform: number[] | undefined;
+  let beats: number[] | undefined;
+
+  if (kind === 'image') {
+    const probe = await probeMedia(filePath).catch(() => null);
+    if (probe) {
+      width = probe.width;
+      height = probe.height;
+    }
+    thumbnailUrl = `/api/media/file/${filename}`;
+  } else {
+    const probe = await probeMedia(filePath);
+    duration = probe.duration;
+    width = probe.width;
+    height = probe.height;
+    fps = probe.fps;
+    hasAudio = probe.hasAudio;
+
+    if (kind === 'video') {
+      const thumbName = `${filename}.jpg`;
+      const thumbPath = path.join(UPLOADS_DIR, thumbName);
+      const created = await extractThumbnail(filePath, thumbPath, Math.min(0.5, duration / 3));
+      if (created) thumbnailUrl = `/api/media/file/${thumbName}`;
+    }
+
+    if (hasAudio) {
+      const audioStats = await analyzeAudioWaveformAndBeats(filePath);
+      waveform = audioStats.waveform;
+      beats = audioStats.beats;
+    }
+  }
+
+  return {
+    id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: originalName,
+    kind,
+    url: `/api/media/file/${filename}`,
+    thumbnailUrl,
+    duration,
+    width,
+    height,
+    fps,
+    hasAudio,
+    waveform,
+    beats,
+    source,
+    sizeBytes,
+    mimeType,
+    uploadId,
+    uploadedAt: new Date().toISOString(),
+  };
+}
+
+// Multer configuration for standard single-request uploads (also supports fonts and docs)
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     ensureDirectories();
@@ -98,14 +264,11 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 150 * 1024 * 1024 },
+  limits: { fileSize: 500 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    const ok =
-      file.mimetype.startsWith('video/') ||
-      file.mimetype.startsWith('audio/') ||
-      file.mimetype.startsWith('image/');
-    if (!ok) {
-      cb(new Error('Unsupported file format. Upload MP4, MOV, WebM, MP3, WAV, PNG, or JPG.'));
+    const kind = inferKindFromNameAndMime(file.originalname, file.mimetype);
+    if (!kind) {
+      cb(new Error('Unsupported file format. Upload MP4, MOV, WebM, MP3, WAV, PNG, JPG, TTF/OTF, TXT, or PDF.'));
       return;
     }
     cb(null, true);
@@ -115,10 +278,9 @@ const upload = multer({
 // Render job tracking
 const renderJobs = new Map<
   string,
-  { status: RenderJobStatus; abortController: AbortController; outputPath: string }
+  { status: RenderJobStatus; abortController: AbortController; outputPath: string; format: 'mp4' | 'mov'; projectName: string }
 >();
 
-// Serve sample, uploaded, and tutorial video files safely without directory-redirect HTML responses
 const PUBLIC_SAMPLES_DIR = path.resolve(process.cwd(), 'public', 'samples');
 const staticOpts = { fallthrough: true, redirect: false, index: false } as const;
 app.use('/samples', express.static(PUBLIC_SAMPLES_DIR, staticOpts));
@@ -171,10 +333,15 @@ app.get('/api/tutorials/manifest', async (_req, res) => {
       };
     }
 
+    const masterTutorial = ffmpegCaps.ffmpegAvailable
+      ? await ensureMasterTutorialVideo(TUTORIALS_DIR)
+      : { available: false, durationSec: 0 };
+
     res.json({
       availableCount,
       totalCount: HINDI_TUTORIALS.length,
       items,
+      masterTutorial,
     });
   } catch (err) {
     res.status(500).json({
@@ -186,6 +353,7 @@ app.get('/api/tutorials/manifest', async (_req, res) => {
 app.get('/api/health', (_req, res) => {
   const pexelsConfigured = Boolean(process.env.PEXELS_API_KEY?.trim());
   const pixabayConfigured = Boolean(process.env.PIXABAY_API_KEY?.trim());
+  const quota = getStorageQuotaInfo();
   res.json({
     ok: true,
     ffmpegAvailable: ffmpegCaps.ffmpegAvailable && ffmpegCaps.ffprobeAvailable,
@@ -195,8 +363,257 @@ app.get('/api/health', (_req, res) => {
     pexelsConfigured,
     pixabayConfigured,
     stockConfigured: pexelsConfigured || pixabayConfigured,
+    chunkedUploadsEnabled: true,
+    storageQuotaBytes: quota.configuredCapBytes,
+    storageUsedBytes: quota.usedBytes,
     uptimeSec: Math.round(process.uptime()),
   });
+});
+
+app.get('/api/storage/quota', (_req, res) => {
+  const quota = getStorageQuotaInfo();
+  const hist = readJsonFile<{ uploads: UploadHistoryItem[]; downloads: DownloadHistoryItem[] }>(HISTORY_DB_PATH, {
+    uploads: [],
+    downloads: [],
+  });
+  res.json({
+    quota,
+    uploadHistory: hist.uploads,
+    downloadHistory: hist.downloads,
+  });
+});
+
+// Resumable Chunked Upload Protocol
+interface ChunkUploadMeta {
+  uploadId: string;
+  fileName: string;
+  totalSize: number;
+  mimeType: string;
+  chunkSize: number;
+  totalChunks: number;
+  source: MediaAsset['source'];
+  receivedChunks: number[];
+  createdAt: string;
+}
+
+app.post('/api/uploads/init', (req, res) => {
+  try {
+    ensureDirectories();
+    const {
+      fileName,
+      totalSize,
+      mimeType = 'application/octet-stream',
+      chunkSize = 4 * 1024 * 1024,
+      source = 'upload',
+    } = req.body as {
+      fileName?: string;
+      totalSize?: number;
+      mimeType?: string;
+      chunkSize?: number;
+      source?: MediaAsset['source'];
+    };
+
+    if (!fileName || !totalSize || totalSize <= 0) {
+      res.status(400).json({ error: 'fileName and positive totalSize are required.' });
+      return;
+    }
+
+    const kind = inferKindFromNameAndMime(fileName, mimeType);
+    if (!kind) {
+      res.status(400).json({ error: 'Unsupported file format for upload.' });
+      return;
+    }
+
+    const quota = getStorageQuotaInfo();
+    if (totalSize > quota.availableBytes) {
+      res.status(507).json({
+        error: `Insufficient server storage quota (${Math.round(quota.availableBytes / (1024 * 1024))} MB remaining).`,
+      });
+      return;
+    }
+
+    const safeChunkSize = Math.max(256 * 1024, Math.min(16 * 1024 * 1024, Number(chunkSize) || 4 * 1024 * 1024));
+    const totalChunks = Math.max(1, Math.ceil(totalSize / safeChunkSize));
+    const uploadId = `upl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const sessionDir = path.join(CHUNKS_DIR, uploadId);
+    fs.mkdirSync(sessionDir, { recursive: true });
+
+    const meta: ChunkUploadMeta = {
+      uploadId,
+      fileName,
+      totalSize,
+      mimeType,
+      chunkSize: safeChunkSize,
+      totalChunks,
+      source,
+      receivedChunks: [],
+      createdAt: new Date().toISOString(),
+    };
+    writeJsonAtomic(path.join(sessionDir, 'meta.json'), meta);
+    res.json({ uploadId, chunkSize: safeChunkSize, totalChunks, receivedChunks: [] });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to initialize upload.' });
+  }
+});
+
+app.get('/api/uploads/status/:uploadId', (req, res) => {
+  const safeId = path.basename(req.params.uploadId);
+  const metaPath = path.join(CHUNKS_DIR, safeId, 'meta.json');
+  if (!fs.existsSync(metaPath)) {
+    res.status(404).json({ error: 'Upload session not found.' });
+    return;
+  }
+  const meta = readJsonFile<ChunkUploadMeta | null>(metaPath, null);
+  if (!meta) {
+    res.status(404).json({ error: 'Invalid upload metadata.' });
+    return;
+  }
+  res.json(meta);
+});
+
+app.put(
+  '/api/uploads/chunk/:uploadId/:chunkIndex',
+  express.raw({ type: 'application/octet-stream', limit: '25mb' }),
+  (req, res) => {
+    try {
+      const safeId = path.basename(req.params.uploadId);
+      const chunkIndex = Number(req.params.chunkIndex);
+      const sessionDir = path.join(CHUNKS_DIR, safeId);
+      const metaPath = path.join(sessionDir, 'meta.json');
+
+      if (!fs.existsSync(metaPath) || !Number.isInteger(chunkIndex) || chunkIndex < 0) {
+        res.status(404).json({ error: 'Invalid upload session or chunk index.' });
+        return;
+      }
+
+      const meta = readJsonFile<ChunkUploadMeta>(metaPath, null as unknown as ChunkUploadMeta);
+      if (chunkIndex >= meta.totalChunks) {
+        res.status(400).json({ error: 'Chunk index out of bounds.' });
+        return;
+      }
+
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
+      const partPath = path.join(sessionDir, `part_${String(chunkIndex).padStart(6, '0')}`);
+      fs.writeFileSync(partPath, bodyBuf);
+
+      if (!meta.receivedChunks.includes(chunkIndex)) {
+        meta.receivedChunks.push(chunkIndex);
+        meta.receivedChunks.sort((a, b) => a - b);
+        writeJsonAtomic(metaPath, meta);
+      }
+
+      res.json({
+        uploadId: safeId,
+        chunkIndex,
+        receivedCount: meta.receivedChunks.length,
+        totalChunks: meta.totalChunks,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Chunk write failed.' });
+    }
+  },
+);
+
+app.post('/api/uploads/complete/:uploadId', async (req, res) => {
+  const safeId = path.basename(req.params.uploadId);
+  const sessionDir = path.join(CHUNKS_DIR, safeId);
+  const metaPath = path.join(sessionDir, 'meta.json');
+  if (!fs.existsSync(metaPath)) {
+    res.status(404).json({ error: 'Upload session not found.' });
+    return;
+  }
+
+  const meta = readJsonFile<ChunkUploadMeta>(metaPath, null as unknown as ChunkUploadMeta);
+  const ext = path.extname(meta.fileName).replace(/[^a-zA-Z0-9.]/g, '') || '.bin';
+  const finalName = `media_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${ext}`;
+  const finalPath = path.join(UPLOADS_DIR, finalName);
+
+  try {
+    for (let i = 0; i < meta.totalChunks; i++) {
+      const partPath = path.join(sessionDir, `part_${String(i).padStart(6, '0')}`);
+      if (!fs.existsSync(partPath)) {
+        res.status(400).json({ error: `Missing chunk ${i} of ${meta.totalChunks}. Resume upload first.` });
+        return;
+      }
+    }
+
+    // Stream chunks sequentially into final file so memory usage stays constant regardless of file size
+    await new Promise<void>((resolve, reject) => {
+      const out = fs.createWriteStream(finalPath);
+      out.on('error', reject);
+      out.on('finish', resolve);
+      const appendNext = (idx: number) => {
+        if (idx >= meta.totalChunks) {
+          out.end();
+          return;
+        }
+        const partPath = path.join(sessionDir, `part_${String(idx).padStart(6, '0')}`);
+        const inp = fs.createReadStream(partPath);
+        inp.on('error', reject);
+        inp.on('end', () => appendNext(idx + 1));
+        inp.pipe(out, { end: false });
+      };
+      appendNext(0);
+    });
+
+    const stat = fs.statSync(finalPath);
+    const asset = await buildAssetFromDiskFile({
+      filePath: finalPath,
+      originalName: meta.fileName,
+      mimeType: meta.mimeType,
+      sizeBytes: stat.size,
+      source: meta.source,
+      uploadId: safeId,
+    });
+
+    recordUploadHistory({
+      id: safeId,
+      fileName: meta.fileName,
+      kind: asset.kind,
+      sizeBytes: stat.size,
+      status: 'completed',
+      uploadedAt: new Date().toISOString(),
+      url: asset.url,
+    });
+
+    fs.rmSync(sessionDir, { recursive: true, force: true });
+    res.json({ asset });
+  } catch (err) {
+    fs.rmSync(finalPath, { force: true });
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to assemble uploaded file.' });
+  }
+});
+
+app.delete('/api/uploads/:uploadId', (req, res) => {
+  const safeId = path.basename(req.params.uploadId);
+  const sessionDir = path.join(CHUNKS_DIR, safeId);
+  fs.rmSync(sessionDir, { recursive: true, force: true });
+  res.json({ deleted: true });
+});
+
+// Server Project Persistence Endpoints
+app.get('/api/projects', (_req, res) => {
+  const projects = readJsonFile<Project[]>(PROJECTS_DB_PATH, []);
+  res.json({ projects });
+});
+
+app.put('/api/projects/:id', (req, res) => {
+  const project = req.body as Project;
+  if (!project || !project.id || project.id !== req.params.id) {
+    res.status(400).json({ error: 'Valid project payload matching ID is required.' });
+    return;
+  }
+  const existing = readJsonFile<Project[]>(PROJECTS_DB_PATH, []);
+  const next = [project, ...existing.filter((p) => p.id !== project.id)].slice(0, 60);
+  writeJsonAtomic(PROJECTS_DB_PATH, next);
+  res.json({ saved: true, updatedAt: project.updatedAt });
+});
+
+app.delete('/api/projects/:id', (req, res) => {
+  const existing = readJsonFile<Project[]>(PROJECTS_DB_PATH, []);
+  const next = existing.filter((p) => p.id !== req.params.id);
+  writeJsonAtomic(PROJECTS_DB_PATH, next);
+  res.json({ deleted: true });
 });
 
 app.get('/api/samples', async (_req, res) => {
@@ -209,7 +626,6 @@ app.get('/api/samples', async (_req, res) => {
   }
 });
 
-// Serve individual sample media files after /api/samples JSON route so GET /api/samples never redirects to HTML
 app.use('/api/samples', express.static(SAMPLES_DIR, staticOpts));
 
 app.post('/api/media/upload', (req, res) => {
@@ -224,70 +640,24 @@ app.post('/api/media/upload', (req, res) => {
     }
 
     const filePath = req.file.path;
-    const filename = path.basename(filePath);
-    const mime = req.file.mimetype;
-    const kind: MediaKind = mime.startsWith('audio/')
-      ? 'audio'
-      : mime.startsWith('image/')
-        ? 'image'
-        : 'video';
-
     try {
-      let duration = 5;
-      let width = 1280;
-      let height = 720;
-      let fps = 30;
-      let hasAudio = kind === 'audio';
-      let thumbnailUrl: string | undefined;
-      let waveform: number[] | undefined;
-      let beats: number[] | undefined;
-
-      if (kind === 'image') {
-        const probe = await probeMedia(filePath).catch(() => null);
-        if (probe) {
-          width = probe.width;
-          height = probe.height;
-        }
-        thumbnailUrl = `/api/media/file/${filename}`;
-      } else {
-        const probe = await probeMedia(filePath);
-        duration = probe.duration;
-        width = probe.width;
-        height = probe.height;
-        fps = probe.fps;
-        hasAudio = probe.hasAudio;
-
-        if (kind === 'video') {
-          const thumbName = `${filename}.jpg`;
-          const thumbPath = path.join(UPLOADS_DIR, thumbName);
-          const created = await extractThumbnail(filePath, thumbPath, Math.min(0.5, duration / 3));
-          if (created) thumbnailUrl = `/api/media/file/${thumbName}`;
-        }
-
-        if (hasAudio) {
-          const audioStats = await analyzeAudioWaveformAndBeats(filePath);
-          waveform = audioStats.waveform;
-          beats = audioStats.beats;
-        }
-      }
-
-      const asset: MediaAsset = {
-        id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: req.file.originalname,
-        kind,
-        url: `/api/media/file/${filename}`,
-        thumbnailUrl,
-        duration,
-        width,
-        height,
-        fps,
-        hasAudio,
-        waveform,
-        beats,
-        source: (req.body?.source as MediaAsset['source']) || 'upload',
+      const asset = await buildAssetFromDiskFile({
+        filePath,
+        originalName: req.file.originalname,
+        mimeType: req.file.mimetype,
         sizeBytes: req.file.size,
-        mimeType: mime,
-      };
+        source: (req.body?.source as MediaAsset['source']) || 'upload',
+      });
+
+      recordUploadHistory({
+        id: asset.id,
+        fileName: asset.name,
+        kind: asset.kind,
+        sizeBytes: req.file.size,
+        status: 'completed',
+        uploadedAt: new Date().toISOString(),
+        url: asset.url,
+      });
 
       res.json({ asset });
     } catch (procErr) {
@@ -426,8 +796,7 @@ app.post('/api/ai/assemble', async (req, res) => {
       ...blueprint,
       scenes: blueprint.scenes.map((sc, idx) => ({
         ...sc,
-        textOverlaySuggested:
-          aiCopy?.titles?.[idx] || sc.textOverlaySuggested,
+        textOverlaySuggested: aiCopy?.titles?.[idx] || sc.textOverlaySuggested,
       })),
     };
 
@@ -454,6 +823,169 @@ app.post('/api/ai/assemble', async (req, res) => {
   }
 });
 
+// Conversational AI Video Creator Endpoint
+app.post('/api/ai/chat-edit', async (req, res) => {
+  try {
+    const { prompt, project, attachmentText = '', historyText = '' } = req.body as {
+      prompt?: string;
+      project?: Project;
+      attachmentText?: string;
+      historyText?: string;
+    };
+
+    if (!prompt?.trim() || !project) {
+      res.status(400).json({ error: 'Prompt and active project are required.' });
+      return;
+    }
+
+    const projectSummary = JSON.stringify({
+      name: project.name,
+      aspectRatio: project.aspectRatio,
+      clipCount: project.clips.length,
+      tracks: project.tracks.map((t) => t.name),
+      captionCount: project.captions.length,
+      hasBlueprint: Boolean(project.referenceBlueprint),
+    });
+
+    const aiResult = await chatEditWithGemini({
+      prompt: prompt.trim(),
+      projectSummary,
+      attachmentText,
+      historyText,
+    });
+
+    if (aiResult && Array.isArray(aiResult.operations) && aiResult.operations.length > 0) {
+      const patch: ProjectEditPatch = {
+        id: `patch-ai-${Date.now()}`,
+        summary: aiResult.summary || 'AI Video Copilot Edit Plan',
+        diffLines: aiResult.diffLines || ['Apply structured AI edit plan'],
+        operations: aiResult.operations as ProjectEditPatch['operations'],
+      };
+      res.json({ reply: aiResult.reply, patch, source: 'gemini' });
+      return;
+    }
+
+    const localFallback = buildLocalChatEditPatch(prompt.trim(), project, attachmentText);
+    res.json({ ...localFallback, source: 'local-planner' });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Chat edit planning failed.' });
+  }
+});
+
+// AI Documentary Script & Timeline Planner
+app.post('/api/ai/documentary', async (req, res) => {
+  try {
+    const {
+      topic,
+      templateId = 'history',
+      sourceText = '',
+      targetMinutes = 2,
+      narratorVoice = 'Charon',
+    } = req.body as {
+      topic?: string;
+      templateId?: DocumentaryPlan['templateId'];
+      sourceText?: string;
+      targetMinutes?: number;
+      narratorVoice?: string;
+    };
+
+    if (!topic?.trim()) {
+      res.status(400).json({ error: 'Documentary topic is required.' });
+      return;
+    }
+
+    const aiPlan = await planDocumentaryWithGemini({
+      topic: topic.trim(),
+      templateId,
+      sourceText,
+      targetMinutes,
+    });
+
+    if (aiPlan && Array.isArray(aiPlan.chapters) && aiPlan.chapters.length > 0) {
+      const plan: DocumentaryPlan = {
+        id: `docplan-${Date.now()}`,
+        templateId,
+        title: String(aiPlan.title || `${topic} — Documentary`),
+        topic: topic.trim(),
+        historicalTimeline: Array.isArray(aiPlan.historicalTimeline) ? aiPlan.historicalTimeline : [],
+        chapters: aiPlan.chapters.map((c: Record<string, unknown>, idx: number) => ({
+          id: `doc-ch-${idx + 1}`,
+          title: String(c.title || `Chapter ${idx + 1}`),
+          narration: String(c.narration || ''),
+          brollKeyword: String(c.brollKeyword || topic),
+          durationSec: Math.max(3, Math.min(20, Number(c.durationSec) || 5)),
+          includeInterview: idx === 2,
+        })),
+        interviewPrompts: Array.isArray(aiPlan.interviewPrompts) ? aiPlan.interviewPrompts.map(String) : [],
+        musicMood: String(aiPlan.musicMood || 'Atmospheric Documentary Score'),
+        narratorVoice,
+      };
+      res.json({ plan, source: 'gemini' });
+      return;
+    }
+
+    // Deterministic documentary outline fallback
+    const cleanSource = sourceText.trim();
+    const snippets = cleanSource
+      ? cleanSource.split(/[.!?\n]+/).map((s) => s.trim()).filter(Boolean)
+      : [];
+
+    const plan: DocumentaryPlan = {
+      id: `docplan-${Date.now()}`,
+      templateId,
+      title: `${topic.trim()} — Untold Story`,
+      topic: topic.trim(),
+      historicalTimeline: [
+        { year: 'Era I', headline: `Origins of ${topic}`, summary: snippets[0] || `How ${topic} began and shaped early events.`, durationSec: 5 },
+        { year: 'Era II', headline: 'The Turning Point', summary: snippets[1] || `Key breakthroughs and challenges surrounding ${topic}.`, durationSec: 5 },
+        { year: 'Era III', headline: 'Human Voices & Impact', summary: snippets[2] || `Personal testimonies and lasting cultural influence.`, durationSec: 5 },
+        { year: 'Present', headline: 'Legacy Today', summary: snippets[3] || `Why ${topic} matters for the next generation.`, durationSec: 5 },
+      ],
+      chapters: [
+        {
+          id: 'doc-ch-1',
+          title: 'I. Opening Hook & Context',
+          narration: snippets[0] || `Before the world noticed, ${topic} started quietly as a bold idea that changed everything.`,
+          brollKeyword: `${topic} wide establishing`,
+          durationSec: 5,
+        },
+        {
+          id: 'doc-ch-2',
+          title: 'II. Rising Tension & Discovery',
+          narration: snippets[1] || `As momentum built, key decisions reshaped the timeline of ${topic} forever.`,
+          brollKeyword: `${topic} archival detail`,
+          durationSec: 5,
+        },
+        {
+          id: 'doc-ch-3',
+          title: 'III. Interview & Deep Perspective',
+          narration: snippets[2] || `Eyewitness accounts reveal the human discipline and persistence behind ${topic}.`,
+          brollKeyword: 'interview portrait lighting',
+          durationSec: 5,
+          includeInterview: true,
+        },
+        {
+          id: 'doc-ch-4',
+          title: 'IV. Resolution & Legacy',
+          narration: snippets[3] || `Today, the story of ${topic} continues to inspire creators and thinkers around the globe.`,
+          brollKeyword: `${topic} horizon cinematic`,
+          durationSec: 5,
+        },
+      ],
+      interviewPrompts: [
+        `What first drew people toward ${topic}?`,
+        `What was the biggest turning point or obstacle?`,
+        `How does ${topic} continue to influence us today?`,
+      ],
+      musicMood: templateId === 'investigative' ? 'Minimalist Pulse & Tension Strings' : 'Warm Cinematic Documentary Piano',
+      narratorVoice,
+    };
+    res.json({ plan, source: 'local-planner' });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Documentary planner failed.' });
+  }
+});
+
 app.post('/api/ai/broll-suggest', async (req, res) => {
   try {
     const { scriptText, availableAssets = [] } = req.body as {
@@ -467,7 +999,6 @@ app.post('/api/ai/broll-suggest', async (req, res) => {
     }
 
     if (!isGeminiConfigured()) {
-      // Deterministic topic keyword extraction when Gemini is not configured
       const sentences = scriptText
         .split(/[.!?\n]+/)
         .map((s) => s.trim())
@@ -478,9 +1009,7 @@ app.post('/api/ai/broll-suggest', async (req, res) => {
           .replace(/[^a-z0-9\s]/g, '')
           .split(/\s+/)
           .filter((w) => w.length > 3);
-        const match = availableAssets.find((a) =>
-          words.some((w) => a.name.toLowerCase().includes(w)),
-        );
+        const match = availableAssets.find((a) => words.some((w) => a.name.toLowerCase().includes(w)));
         return {
           id: `br-sug-${idx + 1}`,
           sentence,
@@ -615,11 +1144,7 @@ app.get('/api/stock/search', async (req, res) => {
   }
 });
 
-const ALLOWED_STOCK_HOSTS = [
-  'pexels.com',
-  'pixabay.com',
-  'vimeocdn.com',
-];
+const ALLOWED_STOCK_HOSTS = ['pexels.com', 'pixabay.com', 'vimeocdn.com'];
 
 function isAllowedStockUrl(rawUrl: string): boolean {
   try {
@@ -684,6 +1209,7 @@ app.post('/api/stock/import', async (req, res) => {
       source: 'upload',
       sizeBytes: probe.sizeBytes,
       mimeType: 'video/mp4',
+      uploadedAt: new Date().toISOString(),
     };
 
     res.json({ asset });
@@ -764,6 +1290,7 @@ app.post('/api/audio/tts', async (req, res) => {
       source: 'tts',
       sizeBytes: probe.sizeBytes,
       mimeType: 'audio/wav',
+      uploadedAt: new Date().toISOString(),
     };
 
     res.json({ asset });
@@ -791,8 +1318,9 @@ app.post('/api/export/start', (req, res) => {
   }
 
   ensureDirectories();
+  const format = settings.format === 'mov' ? 'mov' : 'mp4';
   const jobId = `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const outputPath = path.join(EXPORTS_DIR, `${jobId}.mp4`);
+  const outputPath = path.join(EXPORTS_DIR, `${jobId}.${format}`);
   const abortController = new AbortController();
 
   const initialStatus: RenderJobStatus = {
@@ -800,11 +1328,17 @@ app.post('/api/export/start', (req, res) => {
     status: 'rendering',
     progress: 2,
     stage: 'Initializing render pipeline',
+    format,
   };
 
-  renderJobs.set(jobId, { status: initialStatus, abortController, outputPath });
+  renderJobs.set(jobId, {
+    status: initialStatus,
+    abortController,
+    outputPath,
+    format,
+    projectName: project.name,
+  });
 
-  // Run FFmpeg export in background
   renderProjectToMp4({
     project,
     settings,
@@ -829,13 +1363,23 @@ app.post('/api/export/start', (req, res) => {
         jobId,
         status: 'completed',
         progress: 100,
-        stage: 'Verified MP4 ready for download',
+        format,
+        stage: `Verified ${format.toUpperCase()} ready for download`,
         outputUrl: `/api/export/download/${jobId}`,
         fileSizeBytes: verified.sizeBytes,
         verifiedWidth: verified.width,
         verifiedHeight: verified.height,
         verifiedDuration: verified.duration,
       };
+      recordDownloadHistory({
+        id: jobId,
+        projectName: project.name,
+        format,
+        resolution: `${verified.width}x${verified.height}`,
+        sizeBytes: verified.sizeBytes,
+        downloadedAt: new Date().toISOString(),
+        outputUrl: `/api/export/download/${jobId}`,
+      });
     })
     .catch((err) => {
       const entry = renderJobs.get(jobId);
@@ -845,6 +1389,7 @@ app.post('/api/export/start', (req, res) => {
         jobId,
         status: isCancelled ? 'cancelled' : 'failed',
         progress: entry.status.progress,
+        format,
         stage: isCancelled ? 'Export cancelled' : 'Render failed',
         error: err instanceof Error ? err.message : 'Unknown render error',
       };
@@ -888,7 +1433,8 @@ app.get('/api/export/download/:jobId', (req, res) => {
   if (inline) {
     res.sendFile(entry.outputPath);
   } else {
-    res.download(entry.outputPath, `ReferenceCut_${req.params.jobId}.mp4`);
+    const ext = entry.format || 'mp4';
+    res.download(entry.outputPath, `ReferenceCut_${req.params.jobId}.${ext}`);
   }
 });
 
@@ -916,10 +1462,13 @@ async function startServer() {
     `[Startup] FFmpeg=${ffmpegCaps.ffmpegAvailable} FFprobe=${ffmpegCaps.ffprobeAvailable} Gemini=${isGeminiConfigured()} Mode=${process.env.NODE_ENV || 'development'}`,
   );
 
-  // Pre-warm real sample MP4 assets in background when FFmpeg is available
+  // Pre-warm real sample MP4s & comprehensive Master Tutorial Video in background
   if (ffmpegCaps.ffmpegAvailable) {
     ensureSampleAssets().catch((err) => {
       console.warn('Sample MP4 warm-up skipped:', err);
+    });
+    ensureMasterTutorialVideo(TUTORIALS_DIR).catch((err) => {
+      console.warn('Master tutorial warm-up skipped:', err);
     });
   }
 

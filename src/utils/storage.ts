@@ -1,4 +1,10 @@
-import type { MediaAsset, Project, ReferenceBlueprint, StudioSettings } from '../engine/types';
+import type {
+  MediaAsset,
+  Project,
+  ProjectSnapshot,
+  ReferenceBlueprint,
+  StudioSettings,
+} from '../engine/types';
 import { DEFAULT_TRACKS, SAVED_STYLE_TEMPLATES } from '../engine/presets';
 import { buildTimelineFromBlueprint } from '../engine/timelineMath';
 
@@ -7,6 +13,14 @@ const TEMPLATES_KEY = 'referencecut_templates_v1';
 const SETTINGS_KEY = 'referencecut_settings_v1';
 const ONBOARDING_KEY = 'referencecut_onboarding_done_v1';
 const TUTORIAL_PROGRESS_KEY = 'referencecut_tutorials_done_v1';
+const CUSTOM_FONTS_KEY = 'referencecut_custom_fonts_v1';
+
+export interface CustomFontRecord {
+  id: string;
+  family: string;
+  url: string;
+  addedAt: string;
+}
 
 export function loadCompletedTutorials(): string[] {
   try {
@@ -33,6 +47,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   defaultAspectRatio: '16:9',
   autoSaveIntervalSec: 5,
   allowCloudAiAnalysis: true,
+  theme: 'dark',
 };
 
 export function loadStudioSettings(): StudioSettings {
@@ -91,6 +106,76 @@ export function saveProjects(projects: Project[]): void {
   }
 }
 
+export function createProjectSnapshot(project: Project, label = 'Manual Recovery Snapshot'): Project {
+  const durationSec = Math.max(
+    0,
+    ...project.clips.map((c) => c.startTime + c.duration),
+    ...project.captions.map((c) => c.endTime),
+  );
+  // Strip nested snapshots before serializing snapshot payload to keep localStorage lean
+  const { snapshots: _omit, ...cleanPayload } = project;
+  const snap: ProjectSnapshot = {
+    id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    label,
+    savedAt: new Date().toISOString(),
+    clipCount: project.clips.length,
+    durationSec: Number(durationSec.toFixed(1)),
+    projectJson: JSON.stringify(cleanPayload),
+  };
+  return {
+    ...project,
+    snapshots: [snap, ...(project.snapshots || [])].slice(0, 5),
+  };
+}
+
+export function restoreProjectSnapshot(project: Project, snapshotId: string): Project | null {
+  const target = project.snapshots?.find((s) => s.id === snapshotId);
+  if (!target) return null;
+  try {
+    const restored = JSON.parse(target.projectJson) as Project;
+    return {
+      ...restored,
+      snapshots: project.snapshots,
+      updatedAt: new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function loadCustomFonts(): CustomFontRecord[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_FONTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomFontRecord(record: CustomFontRecord): CustomFontRecord[] {
+  const next = [record, ...loadCustomFonts().filter((f) => f.family !== record.family)].slice(0, 20);
+  try {
+    localStorage.setItem(CUSTOM_FONTS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return next;
+}
+
+export async function applyCustomFontFace(family: string, url: string): Promise<boolean> {
+  if (typeof FontFace === 'undefined' || typeof document === 'undefined') return false;
+  try {
+    const face = new FontFace(family, `url(${url})`);
+    const loaded = await face.load();
+    document.fonts.add(loaded);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createSeedProject(samples: MediaAsset[] = []): Project {
   const safeSamples = Array.isArray(samples) ? samples : [];
   const videos = safeSamples.filter((s) => s.kind === 'video');
@@ -129,6 +214,8 @@ export function createSeedProject(samples: MediaAsset[] = []): Project {
     clips: assembled.clips,
     captions: assembled.captions,
     scriptText,
+    chatHistory: [],
+    snapshots: [],
   };
 }
 

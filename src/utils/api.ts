@@ -1,14 +1,20 @@
 import type {
   BrollSuggestion,
   CaptionSegment,
+  DocumentaryPlan,
+  DownloadHistoryItem,
   EditingIntensity,
   ExportSettings,
   MediaAsset,
   Project,
+  ProjectEditPatch,
   ReferenceBlueprint,
   RenderJobStatus,
+  StorageQuotaInfo,
   TimelineClip,
+  UploadHistoryItem,
 } from '../engine/types';
+import { buildLocalChatEditPatch } from '../engine/projectOps';
 import { HINDI_TUTORIALS, type TutorialAvailability } from '../engine/tutorials';
 import {
   analyzeReferenceLocally,
@@ -18,10 +24,19 @@ import {
   suggestBrollLocally,
 } from './localMedia';
 
+export interface MasterTutorialInfo {
+  available: boolean;
+  durationSec: number;
+  videoUrl?: string;
+  posterUrl?: string;
+  vttUrl?: string;
+}
+
 export interface TutorialManifestResponse {
   availableCount: number;
   totalCount: number;
   items: Record<string, TutorialAvailability>;
+  masterTutorial?: MasterTutorialInfo;
 }
 
 export interface ServerCapabilities {
@@ -30,6 +45,9 @@ export interface ServerCapabilities {
   geminiConfigured: boolean;
   pexelsConfigured: boolean;
   pixabayConfigured: boolean;
+  chunkedUploadsEnabled?: boolean;
+  storageQuotaBytes?: number;
+  storageUsedBytes?: number;
 }
 
 const API_BASE_STORAGE_KEY = 'referencecut_api_base_url_v1';
@@ -157,6 +175,15 @@ async function probeBundledTutorialManifest(): Promise<TutorialManifestResponse>
       availableCount,
       totalCount: HINDI_TUTORIALS.length,
       items,
+      masterTutorial: availableSlugs.size > 0
+        ? {
+            available: true,
+            durationSec: 108,
+            videoUrl: './tutorials/master_studio_guide.mp4',
+            posterUrl: './tutorials/master_studio_guide.jpg',
+            vttUrl: './tutorials/master_studio_guide.vtt',
+          }
+        : { available: false, durationSec: 0 },
     };
   } catch {
     for (const lesson of HINDI_TUTORIALS) {
@@ -166,6 +193,7 @@ async function probeBundledTutorialManifest(): Promise<TutorialManifestResponse>
       availableCount: 0,
       totalCount: HINDI_TUTORIALS.length,
       items,
+      masterTutorial: { available: false, durationSec: 0 },
     };
   }
 }
@@ -187,7 +215,15 @@ export async function fetchTutorialManifest(): Promise<TutorialManifestResponse>
               vttUrl: v.vttUrl ? apiUrl(v.vttUrl) : undefined,
             };
           }
-          return { ...data, items: rewritten };
+          const masterTutorial = data.masterTutorial
+            ? {
+                ...data.masterTutorial,
+                videoUrl: data.masterTutorial.videoUrl ? apiUrl(data.masterTutorial.videoUrl) : undefined,
+                posterUrl: data.masterTutorial.posterUrl ? apiUrl(data.masterTutorial.posterUrl) : undefined,
+                vttUrl: data.masterTutorial.vttUrl ? apiUrl(data.masterTutorial.vttUrl) : undefined,
+              }
+            : undefined;
+          return { ...data, items: rewritten, masterTutorial };
         }
         return data;
       }
@@ -423,7 +459,7 @@ export async function startExportRender(
   settings: ExportSettings,
 ): Promise<{ jobId: string; status: RenderJobStatus }> {
   if (isStandaloneCapacitorWithoutBackend()) {
-    throw new Error('FFmpeg MP4 export requires a connected backend server. Configure an HTTPS Backend Server URL in Studio Settings.');
+    throw new Error('FFmpeg MP4/MOV export requires a connected backend server. Configure an HTTPS Backend Server URL in Studio Settings.');
   }
   const res = await fetch(apiUrl('/api/export/start'), {
     method: 'POST',
@@ -450,4 +486,137 @@ export async function clearServerTempCache(): Promise<void> {
   if (isStandaloneCapacitorWithoutBackend()) return;
   const res = await fetch(apiUrl('/api/cache/clear'), { method: 'POST' });
   await handleJson(res);
+}
+
+export async function fetchStorageQuota(): Promise<{
+  quota: StorageQuotaInfo;
+  uploadHistory: UploadHistoryItem[];
+  downloadHistory: DownloadHistoryItem[];
+}> {
+  if (isStandaloneCapacitorWithoutBackend()) {
+    return {
+      quota: {
+        usedBytes: 0,
+        diskTotalBytes: 0,
+        diskFreeBytes: 0,
+        configuredCapBytes: 100 * 1024 * 1024 * 1024,
+        availableBytes: 0,
+        fileCount: 0,
+        breakdown: { uploadsBytes: 0, exportsBytes: 0, dbBytes: 0 },
+      },
+      uploadHistory: [],
+      downloadHistory: [],
+    };
+  }
+  const res = await fetch(apiUrl('/api/storage/quota'));
+  return handleJson(res);
+}
+
+export async function fetchServerProjects(): Promise<Project[]> {
+  if (isStandaloneCapacitorWithoutBackend()) return [];
+  try {
+    const res = await fetch(apiUrl('/api/projects'));
+    const data = await handleJson<{ projects?: Project[] }>(res);
+    return Array.isArray(data?.projects) ? data.projects : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveServerProject(project: Project): Promise<boolean> {
+  if (isStandaloneCapacitorWithoutBackend()) return false;
+  try {
+    const res = await fetch(apiUrl(`/api/projects/${encodeURIComponent(project.id)}`), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(project),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteServerProject(id: string): Promise<boolean> {
+  if (isStandaloneCapacitorWithoutBackend()) return false;
+  try {
+    const res = await fetch(apiUrl(`/api/projects/${encodeURIComponent(id)}`), { method: 'DELETE' });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function sendChatEditPrompt(params: {
+  prompt: string;
+  project: Project;
+  attachmentText?: string;
+  historyText?: string;
+}): Promise<{ reply: string; patch?: ProjectEditPatch; source: string }> {
+  if (isStandaloneCapacitorWithoutBackend()) {
+    return { ...buildLocalChatEditPatch(params.prompt, params.project, params.attachmentText), source: 'local-planner' };
+  }
+  try {
+    const res = await fetch(apiUrl('/api/ai/chat-edit'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    return await handleJson<{ reply: string; patch?: ProjectEditPatch; source: string }>(res);
+  } catch (err) {
+    if (!getApiBaseUrl() && isStaticFallbackFailure(err)) {
+      return { ...buildLocalChatEditPatch(params.prompt, params.project, params.attachmentText), source: 'local-planner' };
+    }
+    throw err;
+  }
+}
+
+export async function generateDocumentaryPlan(params: {
+  topic: string;
+  templateId: DocumentaryPlan['templateId'];
+  sourceText?: string;
+  targetMinutes?: number;
+  narratorVoice?: string;
+}): Promise<{ plan: DocumentaryPlan; source: string }> {
+  const buildLocalDocPlan = (): DocumentaryPlan => ({
+    id: `docplan-${Date.now()}`,
+    templateId: params.templateId,
+    title: `${params.topic} — Documentary Story`,
+    topic: params.topic,
+    historicalTimeline: [
+      { year: 'Era I', headline: `Origins of ${params.topic}`, summary: `Early roots and context behind ${params.topic}.`, durationSec: 5 },
+      { year: 'Era II', headline: 'Key Turning Point', summary: `Defining breakthroughs and events.`, durationSec: 5 },
+      { year: 'Present', headline: 'Modern Legacy', summary: `Lasting human impact today.`, durationSec: 5 },
+    ],
+    chapters: [
+      { id: 'ch-1', title: 'I. Opening Hook', narration: `Every remarkable story of ${params.topic} begins with a quiet spark.`, brollKeyword: `${params.topic} establishing`, durationSec: 5 },
+      { id: 'ch-2', title: 'II. Turning Point', narration: `Key breakthroughs transformed ${params.topic} into a global milestone.`, brollKeyword: `${params.topic} detail`, durationSec: 5 },
+      { id: 'ch-3', title: 'III. Human Voices', narration: `Firsthand accounts bring clarity to what happened behind closed doors.`, brollKeyword: 'interview portrait', durationSec: 5, includeInterview: true },
+      { id: 'ch-4', title: 'IV. Lasting Legacy', narration: `Today, ${params.topic} continues to shape the future.`, brollKeyword: `${params.topic} horizon`, durationSec: 5 },
+    ],
+    interviewPrompts: [
+      `What first sparked interest in ${params.topic}?`,
+      `Which moment changed everything?`,
+      `What should viewers remember most?`,
+    ],
+    musicMood: 'Atmospheric Documentary Score',
+    narratorVoice: params.narratorVoice || 'Charon',
+  });
+
+  if (isStandaloneCapacitorWithoutBackend()) {
+    return { plan: buildLocalDocPlan(), source: 'local-planner' };
+  }
+  try {
+    const res = await fetch(apiUrl('/api/ai/documentary'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    return await handleJson<{ plan: DocumentaryPlan; source: string }>(res);
+  } catch (err) {
+    if (!getApiBaseUrl() && isStaticFallbackFailure(err)) {
+      return { plan: buildLocalDocPlan(), source: 'local-planner' };
+    }
+    throw err;
+  }
 }

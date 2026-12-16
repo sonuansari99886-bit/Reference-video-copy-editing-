@@ -240,8 +240,24 @@ export function snapTimeToBeats(time: number, beats: number[], threshold = 0.18)
 export function getResolutionDimensions(
   resolution: ExportResolution,
   aspectRatio: AspectRatio,
+  customWidth?: number,
+  customHeight?: number,
 ): { width: number; height: number } {
-  const shortSide = resolution === '480p' ? 480 : resolution === '720p' ? 720 : 1080;
+  if (resolution === 'custom' || aspectRatio === 'custom') {
+    const w = Math.max(320, Math.min(3840, Math.floor((customWidth || 1920) / 2) * 2));
+    const h = Math.max(320, Math.min(2160, Math.floor((customHeight || 1080) / 2) * 2));
+    return { width: w, height: h };
+  }
+  const shortSide =
+    resolution === '480p'
+      ? 480
+      : resolution === '720p'
+        ? 720
+        : resolution === '2k'
+          ? 1440
+          : resolution === '4k'
+            ? 2160
+            : 1080;
   switch (aspectRatio) {
     case '9:16':
       return { width: shortSide, height: Math.round((shortSide * 16) / 9 / 2) * 2 };
@@ -257,10 +273,23 @@ export function estimateExportFileSizeBytes(
   durationSec: number,
   resolution: ExportResolution,
   fps: ExportFps,
+  format: 'mp4' | 'mov' = 'mp4',
 ): number {
-  const baseMbps = resolution === '480p' ? 2.2 : resolution === '720p' ? 5.0 : 9.5;
+  const baseMbps =
+    resolution === '480p'
+      ? 2.2
+      : resolution === '720p'
+        ? 5.0
+        : resolution === '2k'
+          ? 18.0
+          : resolution === '4k'
+            ? 34.0
+            : resolution === 'custom'
+              ? 12.0
+              : 9.5;
   const fpsFactor = fps === 60 ? 1.35 : fps === 24 ? 0.9 : 1.0;
-  const totalMegabits = Math.max(1, durationSec) * baseMbps * fpsFactor;
+  const containerFactor = format === 'mov' ? 1.15 : 1.0;
+  const totalMegabits = Math.max(1, durationSec) * baseMbps * fpsFactor * containerFactor;
   return Math.round((totalMegabits * 1024 * 1024) / 8);
 }
 

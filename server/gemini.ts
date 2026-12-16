@@ -432,3 +432,122 @@ export async function generateSpeechWithGemini(params: {
     mimeType: audio.mime_type || 'audio/wav',
   };
 }
+
+export async function chatEditWithGemini(params: {
+  prompt: string;
+  projectSummary: string;
+  attachmentText?: string;
+  historyText?: string;
+}): Promise<{
+  reply: string;
+  summary: string;
+  diffLines: string[];
+  operations: Array<Record<string, unknown>>;
+} | null> {
+  if (!isGeminiConfigured()) return null;
+  try {
+    const interaction = await getAi().interactions.create({
+      model: 'gemini-4-hydrogen',
+      input: `User request: "${params.prompt}"
+Active project state: ${params.projectSummary}
+${params.attachmentText ? `Attached document / transcript context:\n${params.attachmentText.slice(0, 4000)}` : ''}
+${params.historyText ? `Recent chat context:\n${params.historyText.slice(0, 1200)}` : ''}
+
+Return a conversational response plus structured timeline operations that the app can preview and apply safely. Allowed operation types:
+- set_aspect_ratio: { type: "set_aspect_ratio", aspectRatio: "16:9"|"9:16"|"1:1" }
+- set_color_grade: { type: "set_color_grade", lutName: "Tokyo Night"|"Golden Alpine"|"Matte Editorial"|"High-Contrast Mono"|"Natural", grade: { contrast, saturation, temperature, exposure } }
+- trim_silences: { type: "trim_silences", minGapSec: 0.2 }
+- add_text_overlay: { type: "add_text_overlay", text: string, startTime: number, duration: number, animation: "fade"|"pop"|"slide-up"|"word-by-word" }
+- add_motion_graphic: { type: "add_motion_graphic", templateId: "title-reveal"|"lower-third"|"cinematic-intro"|"subscribe-outro", title: string, subtitle: string, startTime: number, duration: number }
+- add_captions: { type: "add_captions", lines: string[] }
+- set_clip_speed: { type: "set_clip_speed", speed: number, speedRamp: "uniform"|"hero-slowmo"|"flash-ramp"|"smooth-decel"|"ramp-up" }
+- apply_effect: { type: "apply_effect", effectPreset: "none"|"blur"|"glow"|"film-grain"|"camera-shake"|"motion-blur", sharpen: number }
+- set_script: { type: "set_script", scriptText: string }`,
+      system_instruction: 'You are ReferenceCut AI Video Copilot. Convert user editing instructions into safe, accurate multi-track timeline patches.',
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            reply: { type: 'string' },
+            summary: { type: 'string' },
+            diffLines: { type: 'array', items: { type: 'string' } },
+            operations: { type: 'array', items: { type: 'object' } },
+          },
+          required: ['reply', 'summary', 'diffLines', 'operations'],
+        },
+      },
+    });
+    const raw = interaction.output_text?.trim();
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function planDocumentaryWithGemini(params: {
+  topic: string;
+  templateId: 'history' | 'science' | 'biography' | 'investigative';
+  sourceText?: string;
+  targetMinutes?: number;
+}) {
+  if (!isGeminiConfigured()) return null;
+  try {
+    const interaction = await getAi().interactions.create({
+      model: 'gemini-4-hydrogen',
+      input: `Create a structured documentary production plan for topic: "${params.topic}" (Template: ${params.templateId}, Target length: ${params.targetMinutes || 2} minutes).
+${params.sourceText ? `Research / Script Reference:\n${params.sourceText.slice(0, 5000)}` : ''}
+Provide 4 chapters, 4 historical timeline milestones, 3 interview questions, musicMood, and title.`,
+      system_instruction: 'You are a documentary filmmaker and script editor creating structured chaptered documentary plans.',
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            musicMood: { type: 'string' },
+            interviewPrompts: { type: 'array', items: { type: 'string' } },
+            historicalTimeline: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  year: { type: 'string' },
+                  headline: { type: 'string' },
+                  summary: { type: 'string' },
+                  durationSec: { type: 'number' },
+                },
+                required: ['year', 'headline', 'summary', 'durationSec'],
+              },
+            },
+            chapters: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string' },
+                  narration: { type: 'string' },
+                  brollKeyword: { type: 'string' },
+                  durationSec: { type: 'number' },
+                },
+                required: ['title', 'narration', 'brollKeyword', 'durationSec'],
+              },
+            },
+          },
+          required: ['title', 'musicMood', 'interviewPrompts', 'historicalTimeline', 'chapters'],
+        },
+      },
+    });
+    const raw = interaction.output_text?.trim();
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+

@@ -1,9 +1,11 @@
 import { useEffect, useRef } from 'react';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import type { MediaAsset, Project, TimelineClip } from '../engine/types';
 import {
   interpolateKeyframes,
   mapTimelineToSourceTime,
 } from '../engine/timelineMath';
+import { renderMotionGraphicFrame } from './MotionGraphicsStudio';
 
 interface VideoPreviewCanvasProps {
   project: Project;
@@ -22,7 +24,9 @@ export function VideoPreviewCanvas({
   onTimeUpdate,
   onPlaybackEnd,
 }: VideoPreviewCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoElementsRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const imageElementsRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
@@ -81,7 +85,7 @@ export function VideoPreviewCanvas({
     triggerRedraw();
   }, [project.assets]);
 
-  // Cleanup audio on unmount
+  // Cleanup audio/video on unmount
   useEffect(() => {
     return () => {
       audioElementsRef.current.forEach((a) => {
@@ -94,6 +98,49 @@ export function VideoPreviewCanvas({
       });
     };
   }, []);
+
+  const applyChromaKey = (
+    src: HTMLVideoElement | HTMLImageElement,
+    sx: number,
+    sy: number,
+    sw: number,
+    sh: number,
+    keyHex: string,
+    similarity: number,
+  ): HTMLCanvasElement => {
+    if (!offscreenCanvasRef.current) {
+      offscreenCanvasRef.current = document.createElement('canvas');
+    }
+    const oc = offscreenCanvasRef.current;
+    const targetW = 320;
+    const targetH = Math.max(180, Math.round((sh / Math.max(1, sw)) * 320));
+    oc.width = targetW;
+    oc.height = targetH;
+    const octx = oc.getContext('2d');
+    if (!octx) return oc;
+    octx.drawImage(src, sx, sy, sw, sh, 0, 0, targetW, targetH);
+
+    const cleanHex = keyHex.replace('#', '');
+    const kr = parseInt(cleanHex.slice(0, 2) || '00', 16);
+    const kg = parseInt(cleanHex.slice(2, 4) || 'ff', 16);
+    const kb = parseInt(cleanHex.slice(4, 6) || '00', 16);
+    const threshold = Math.max(18, similarity * 255 * 1.4);
+
+    try {
+      const imgData = octx.getImageData(0, 0, targetW, targetH);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const dist = Math.hypot(d[i] - kr, d[i + 1] - kg, d[i + 2] - kb);
+        if (dist < threshold) {
+          d[i + 3] = 0;
+        }
+      }
+      octx.putImageData(imgData, 0, 0);
+    } catch {
+      // Ignore tainted cross-origin pixels gracefully
+    }
+    return oc;
+  };
 
   const drawFrameAt = (t: number, allowSeek = true) => {
     const canvas = canvasRef.current;
@@ -122,15 +169,23 @@ export function VideoPreviewCanvas({
       const localTime = t - clip.startTime;
       if (localTime < 0 || localTime > clip.duration) return;
 
-      const sourceTime = mapTimelineToSourceTime(
-        localTime,
+      const effectiveLocal =
+        typeof clip.freezeAt === 'number' && clip.freezeAt >= 0 && localTime > clip.freezeAt
+          ? clip.freezeAt
+          : localTime;
+
+      let sourceTime = mapTimelineToSourceTime(
+        effectiveLocal,
         clip.duration,
         clip.sourceStart,
         clip.speed,
         clip.speedRamp,
       );
+      if (clip.reversed) {
+        sourceTime = Math.max(0, (asset.duration || clip.duration) - sourceTime);
+      }
 
-      let mediaSource: HTMLVideoElement | HTMLImageElement | null = null;
+      let mediaSource: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | null = null;
       let mediaW = asset.width || 1280;
       let mediaH = asset.height || 720;
 
@@ -164,6 +219,27 @@ export function VideoPreviewCanvas({
 
       if (!mediaSource) return;
 
+      const crop = clip.crop || { x: 0, y: 0, width: 1, height: 1 };
+      const sx = Math.max(0, crop.x * mediaW);
+      const sy = Math.max(0, crop.y * mediaH);
+      const sw = Math.max(10, Math.min(mediaW - sx, crop.width * mediaW));
+      const sh = Math.max(10, Math.min(mediaH - sy, crop.height * mediaH));
+
+      let drawSrc: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement = mediaSource;
+      let useFullOffscreen = false;
+      if (clip.chromaKey?.enabled && !(mediaSource instanceof HTMLCanvasElement)) {
+        drawSrc = applyChromaKey(
+          mediaSource,
+          sx,
+          sy,
+          sw,
+          sh,
+          clip.chromaKey.color || '#00FF00',
+          clip.chromaKey.similarity || 0.22,
+        );
+        useFullOffscreen = true;
+      }
+
       // Keyframe interpolation
       const kfX = interpolateKeyframes(clip.keyframes, 'x', localTime, clip.x);
       const kfY = interpolateKeyframes(clip.keyframes, 'y', localTime, clip.y);
@@ -171,7 +247,6 @@ export function VideoPreviewCanvas({
       const kfRot = interpolateKeyframes(clip.keyframes, 'rotation', localTime, clip.rotation);
       let kfOpacity = interpolateKeyframes(clip.keyframes, 'opacity', localTime, clip.opacity);
 
-      // Transitions
       let txOffset = 0;
       let txScale = 1;
       let txRot = 0;
@@ -179,7 +254,7 @@ export function VideoPreviewCanvas({
       let wipePct = 1;
 
       if (clip.transitionIn !== 'none' && clip.transitionInDuration > 0 && localTime < clip.transitionInDuration) {
-        const p = localTime / clip.transitionInDuration; // 0..1
+        const p = localTime / clip.transitionInDuration;
         switch (clip.transitionIn) {
           case 'fade':
           case 'dissolve':
@@ -218,21 +293,28 @@ export function VideoPreviewCanvas({
         clip.transitionOutDuration > 0 &&
         localTime > clip.duration - clip.transitionOutDuration
       ) {
-        const p = (clip.duration - localTime) / clip.transitionOutDuration; // 1..0
+        const p = (clip.duration - localTime) / clip.transitionOutDuration;
         kfOpacity *= Math.max(0, Math.min(1, p));
+      }
+
+      // Camera shake offset
+      let shakeX = 0;
+      let shakeY = 0;
+      const fxAmp = ((clip.effectIntensity ?? 50) / 100);
+      if (clip.effectPreset === 'camera-shake') {
+        shakeX = Math.sin(t * 26) * 8 * fxAmp;
+        shakeY = Math.cos(t * 31) * 6 * fxAmp;
       }
 
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, kfOpacity));
 
-      // Apply Wipe transition clip
       if (wipePct < 1) {
         ctx.beginPath();
         ctx.rect(0, 0, w * wipePct, h);
         ctx.clip();
       }
 
-      // Apply Masking
       if (clip.mask.type !== 'none') {
         const mx = w / 2 + clip.mask.x * w;
         const my = h / 2 + clip.mask.y * h;
@@ -247,25 +329,40 @@ export function VideoPreviewCanvas({
         ctx.clip();
       }
 
-      // Color grading filter
       const g = clip.colorGrade;
-      const bright = Math.max(20, 100 + g.brightness + g.exposure * 0.6);
-      const contr = Math.max(20, 100 + g.contrast);
+      const sharpContrast = (g.sharpen || 0) * 0.15;
+      const bright = Math.max(20, 100 + g.brightness + g.exposure * 0.6 + (clip.effectPreset === 'glow' ? 14 * fxAmp : 0));
+      const contr = Math.max(20, 100 + g.contrast + sharpContrast);
       const sat = Math.max(0, 100 + g.saturation);
-      ctx.filter = `brightness(${bright}%) contrast(${contr}%) saturate(${sat}%)${txBlur > 0.2 ? ` blur(${txBlur.toFixed(1)}px)` : ''}`;
+      const fxBlur =
+        clip.effectPreset === 'blur'
+          ? 7 * fxAmp
+          : clip.effectPreset === 'motion-blur'
+            ? 2.8 * fxAmp
+            : 0;
+      const totalBlur = txBlur + fxBlur;
+      ctx.filter = `brightness(${bright}%) contrast(${contr}%) saturate(${sat}%)${
+        totalBlur > 0.2 ? ` blur(${totalBlur.toFixed(1)}px)` : ''
+      }`;
 
-      // Cover aspect ratio scaling
-      const coverScale = Math.max(w / mediaW, h / mediaH);
-      const drawW = mediaW * coverScale;
-      const drawH = mediaH * coverScale;
+      const coverScale = Math.max(w / sw, h / sh);
+      const drawW = sw * coverScale;
+      const drawH = sh * coverScale;
 
-      ctx.translate(w / 2 + kfX * w + txOffset, h / 2 + kfY * h);
+      ctx.translate(w / 2 + kfX * w + txOffset + shakeX, h / 2 + kfY * h + shakeY);
       ctx.rotate(((kfRot + txRot) * Math.PI) / 180);
-      ctx.scale(kfScale * txScale, kfScale * txScale);
-      ctx.drawImage(mediaSource, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.scale(
+        kfScale * txScale * (clip.flipX ? -1 : 1),
+        kfScale * txScale * (clip.flipY ? -1 : 1),
+      );
+
+      if (useFullOffscreen && drawSrc instanceof HTMLCanvasElement) {
+        ctx.drawImage(drawSrc, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else {
+        ctx.drawImage(drawSrc, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+      }
       ctx.filter = 'none';
 
-      // Subtle temperature & tint color wash
       if (Math.abs(g.temperature) > 2) {
         ctx.fillStyle =
           g.temperature > 0
@@ -274,23 +371,41 @@ export function VideoPreviewCanvas({
         ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
       }
 
+      if (clip.effectPreset === 'film-grain') {
+        ctx.fillStyle = `rgba(255,255,255,${0.04 * fxAmp})`;
+        for (let i = 0; i < 45; i++) {
+          const gx = ((Math.sin(t * 97 + i * 19) * 0.5) * drawW);
+          const gy = ((Math.cos(t * 83 + i * 29) * 0.5) * drawH);
+          ctx.fillRect(gx, gy, 2, 2);
+        }
+      }
+
       ctx.restore();
     };
 
-    // Draw V1 Main then V2 B-Roll
     const mainClips = proj.clips.filter((c) => c.trackId === 'track-main');
     const brollClips = proj.clips.filter((c) => c.trackId === 'track-broll');
     mainClips.forEach(drawVisualClip);
     brollClips.forEach(drawVisualClip);
 
-    // Draw T1 Text Overlays
-    const textClips = proj.clips.filter(
-      (c) => c.trackId === 'track-text' && !hiddenTracks.has(c.trackId) && c.textConfig?.text,
+    // Draw T1 Text Overlays & Motion Graphics
+    const overlayClips = proj.clips.filter(
+      (c) => c.trackId === 'track-text' && !hiddenTracks.has(c.trackId),
     );
-    for (const tc of textClips) {
+    for (const tc of overlayClips) {
       const localTime = t - tc.startTime;
       if (localTime < 0 || localTime > tc.duration) continue;
-      const cfg = tc.textConfig!;
+
+      if (tc.motionGraphic) {
+        ctx.save();
+        const prog = localTime / Math.max(0.5, tc.duration);
+        renderMotionGraphicFrame(ctx, w, h, tc.motionGraphic, prog, true);
+        ctx.restore();
+        continue;
+      }
+
+      if (!tc.textConfig?.text) continue;
+      const cfg = tc.textConfig;
       ctx.save();
 
       let alpha = 1;
@@ -307,14 +422,24 @@ export function VideoPreviewCanvas({
       } else if (cfg.animation === 'pop' && localTime < 0.3) {
         const p = localTime / 0.3;
         scale = 0.75 + 0.25 * p;
+      } else if (cfg.animation === 'bounce' && localTime < 0.45) {
+        const p = localTime / 0.45;
+        scale = 0.8 + Math.abs(Math.sin(p * Math.PI * 1.5)) * 0.26;
+      } else if (cfg.animation === 'kinetic-split' && localTime < 0.4) {
+        const p = localTime / 0.4;
+        scale = 0.88 + 0.12 * p;
       } else if (cfg.animation === 'typewriter') {
         const p = Math.min(1, localTime / Math.max(0.5, tc.duration * 0.65));
         displayedText = cfg.text.slice(0, Math.max(1, Math.floor(cfg.text.length * p)));
+      } else if (cfg.animation === 'word-by-word') {
+        const words = cfg.text.split(/\s+/).filter(Boolean);
+        const p = Math.min(1, localTime / Math.max(0.6, tc.duration * 0.75));
+        displayedText = words.slice(0, Math.max(1, Math.ceil(words.length * p))).join(' ');
       }
 
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
       const fontPx = Math.max(18, Math.round((cfg.fontSize / 1080) * h * 1.15));
-      ctx.font = `700 ${fontPx}px "${cfg.fontFamily}", sans-serif`;
+      ctx.font = `${cfg.fontWeight || 700} ${fontPx}px "${cfg.fontFamily}", "Noto Sans Devanagari", sans-serif`;
       ctx.textAlign = cfg.align;
       ctx.textBaseline = 'middle';
 
@@ -346,7 +471,14 @@ export function VideoPreviewCanvas({
         ctx.strokeStyle = cfg.strokeColor;
         ctx.strokeText(displayedText, 0, 0);
       }
-      ctx.fillStyle = cfg.color;
+      if (cfg.gradientFrom && cfg.gradientTo) {
+        const grad = ctx.createLinearGradient(-metrics.width / 2, 0, metrics.width / 2, 0);
+        grad.addColorStop(0, cfg.gradientFrom);
+        grad.addColorStop(1, cfg.gradientTo);
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = cfg.color;
+      }
       ctx.fillText(displayedText, 0, 0);
       ctx.restore();
     }
@@ -356,7 +488,7 @@ export function VideoPreviewCanvas({
     if (activeCaption) {
       ctx.save();
       const capPx = Math.max(16, Math.round(h * 0.038));
-      ctx.font = `600 ${capPx}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `600 ${capPx}px "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const cy =
@@ -419,7 +551,6 @@ export function VideoPreviewCanvas({
     });
   };
 
-  // Render on scrub/project change
   useEffect(() => {
     if (!isPlaying) {
       syncAudioAt(currentTime, false);
@@ -427,7 +558,6 @@ export function VideoPreviewCanvas({
     }
   }, [currentTime, project, isPlaying]);
 
-  // Playback animation loop
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -459,6 +589,16 @@ export function VideoPreviewCanvas({
     };
   }, [isPlaying, duration]);
 
+  const toggleFullscreen = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => undefined);
+    } else if (el.requestFullscreen) {
+      el.requestFullscreen().catch(() => undefined);
+    }
+  };
+
   const canvasDims =
     project.aspectRatio === '9:16'
       ? { width: 540, height: 960, aspectClass: 'aspect-[9/16] max-h-[340px]' }
@@ -467,7 +607,10 @@ export function VideoPreviewCanvas({
         : { width: 960, height: 540, aspectClass: 'aspect-video max-h-[340px]' };
 
   return (
-    <div className="w-full h-full flex items-center justify-center bg-[#07080B] rounded-xl border border-[#222634] p-2 overflow-hidden">
+    <div
+      ref={containerRef}
+      className="relative w-full h-full flex items-center justify-center bg-[#07080B] rounded-xl border rc-divider p-2 overflow-hidden"
+    >
       <canvas
         ref={canvasRef}
         data-testid="program-monitor-canvas"
@@ -475,6 +618,19 @@ export function VideoPreviewCanvas({
         height={canvasDims.height}
         className={`rounded-lg bg-black shadow-xl ${canvasDims.aspectClass} w-auto h-full object-contain`}
       />
+      <button
+        type="button"
+        onClick={toggleFullscreen}
+        aria-label="Toggle fullscreen monitor preview"
+        title="Fullscreen Preview"
+        className="absolute top-3 right-3 p-1.5 rounded-lg bg-black/60 hover:bg-black/80 text-white/80 hover:text-white transition-colors"
+      >
+        {typeof document !== 'undefined' && document.fullscreenElement ? (
+          <Minimize2 className="w-4 h-4" />
+        ) : (
+          <Maximize2 className="w-4 h-4" />
+        )}
+      </button>
     </div>
   );
 }

@@ -34,11 +34,12 @@ import {
   importStockMedia,
   searchFreeStockMedia,
   transcribeAudioAsset,
-  uploadMediaFile,
   type ServerCapabilities,
   type StockVideoItem,
 } from '../utils/api';
+import { trimSilencesFromProject } from '../engine/projectOps';
 import { exportToSrt, formatFileSize, formatTimecode } from '../engine/timelineMath';
+import { chunkedUploadManager } from '../utils/chunkedUpload';
 import { VoiceRecorder } from './VoiceRecorder';
 
 export type AIStudioWizardTab = 'reference' | 'media' | 'voice' | 'assemble';
@@ -89,6 +90,7 @@ export function AIStudioFlow({
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   const [uploading, setUploading] = useState(false);
+  const [uploadStatusText, setUploadStatusText] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [brollSuggestions, setBrollSuggestions] = useState<BrollSuggestion[]>([]);
@@ -105,6 +107,7 @@ export function AIStudioFlow({
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const [targetDuration, setTargetDuration] = useState<number>(10);
+  const [autoTrimSilences, setAutoTrimSilences] = useState<boolean>(true);
   const [assembling, setAssembling] = useState(false);
   const [assembleError, setAssembleError] = useState<string | null>(null);
   const [templateSaved, setTemplateSaved] = useState(false);
@@ -130,19 +133,34 @@ export function AIStudioFlow({
     (a) => a.kind === 'audio' && a.id !== voiceAsset?.id,
   );
 
-  const handleUploadReference = async (file: File) => {
+  const handleUploadReferences = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
     setUploading(true);
     setAnalysisError(null);
     try {
-      const asset = await uploadMediaFile(file, file.name, 'upload');
-      if (asset.kind !== 'video') {
-        throw new Error('Please upload a video file (MP4, MOV, or WebM) as the reference.');
+      const addedRefs: MediaAsset[] = [];
+      for (const file of Array.from(files)) {
+        const asset = await chunkedUploadManager.enqueueAndUpload(file, 'upload', (rec) => {
+          setUploadStatusText(`Uploading ${rec.fileName} (${rec.progress}%)`);
+        });
+        if (asset.kind !== 'video') {
+          throw new Error('Please upload video files (MP4, MOV, or WebM) as references.');
+        }
+        addedRefs.push(asset);
       }
-      setRefAsset(asset);
+      if (addedRefs.length > 0) {
+        setRefAsset(addedRefs[0]);
+        onUpdateProject((prev) => ({
+          ...prev,
+          referenceVideos: [...(prev.referenceVideos || []), ...addedRefs],
+          updatedAt: new Date().toISOString(),
+        }));
+      }
     } catch (err) {
       setAnalysisError(err instanceof Error ? err.message : 'Reference upload failed.');
     } finally {
       setUploading(false);
+      setUploadStatusText(null);
     }
   };
 
@@ -182,7 +200,9 @@ export function AIStudioFlow({
     try {
       const uploaded: MediaAsset[] = [];
       for (const file of Array.from(files)) {
-        const asset = await uploadMediaFile(file, file.name, 'upload');
+        const asset = await chunkedUploadManager.enqueueAndUpload(file, 'upload', (rec) => {
+          setUploadStatusText(`Uploading ${rec.fileName} (${rec.progress}%)`);
+        });
         if (role === 'broll') asset.id = `broll-${asset.id}`;
         if (role === 'voice') asset.id = `voice-${asset.id}`;
         uploaded.push(asset);
@@ -199,6 +219,7 @@ export function AIStudioFlow({
       else setUploadError(msg);
     } finally {
       setUploading(false);
+      setUploadStatusText(null);
     }
   };
 
@@ -368,13 +389,16 @@ export function AIStudioFlow({
         targetDuration,
       });
 
-      onUpdateProject((prev) => ({
-        ...prev,
-        referenceBlueprint: activeBlueprint,
-        clips: result.clips,
-        captions: result.captions,
-        updatedAt: new Date().toISOString(),
-      }));
+      onUpdateProject((prev) => {
+        const updated: Project = {
+          ...prev,
+          referenceBlueprint: activeBlueprint,
+          clips: result.clips,
+          captions: result.captions,
+          updatedAt: new Date().toISOString(),
+        };
+        return autoTrimSilences ? trimSilencesFromProject(updated).project : updated;
+      });
       onOpenTimelineEditor();
     } catch (err) {
       setAssembleError(err instanceof Error ? err.message : 'AI assembly failed.');
@@ -434,20 +458,44 @@ export function AIStudioFlow({
                 className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#191C26] hover:bg-[#232838] border border-[#2B3042] text-xs font-medium text-white flex items-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
-                {uploading ? 'Uploading...' : 'Upload Video'}
+                {uploading ? uploadStatusText || 'Uploading...' : 'Upload Reference(s)'}
               </button>
               <input
                 ref={refUploadInput}
                 type="file"
+                multiple
                 accept="video/mp4,video/quicktime,video/webm,video/*"
                 className="hidden"
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) handleUploadReference(file);
+                  handleUploadReferences(e.target.files);
                   e.target.value = '';
                 }}
               />
             </div>
+
+            {project.referenceVideos && project.referenceVideos.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-blue-400">
+                  Uploaded Reference Queue ({project.referenceVideos.length})
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {project.referenceVideos.map((rv) => (
+                    <button
+                      key={rv.id}
+                      type="button"
+                      onClick={() => setRefAsset(rv)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] border truncate max-w-[180px] ${
+                        refAsset?.id === rv.id
+                          ? 'bg-blue-600 border-blue-500 text-white'
+                          : 'bg-[#0F1117] border-[#262A38] text-slate-300'
+                      }`}
+                    >
+                      {rv.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {refAsset ? (
               <div className="space-y-3">
@@ -1285,6 +1333,8 @@ export function AIStudioFlow({
                 }
                 className="w-full min-h-[42px] px-3 rounded-xl bg-[#0F1117] border border-[#262A38] text-sm text-white"
               >
+                <option value="4k">4K Ultra HD</option>
+                <option value="2k">2K QHD</option>
                 <option value="1080p">1080p Full HD</option>
                 <option value="720p">720p HD</option>
                 <option value="480p">480p Fast Draft</option>
@@ -1306,6 +1356,16 @@ export function AIStudioFlow({
               />
             </label>
           </div>
+
+          <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoTrimSilences}
+              onChange={(e) => setAutoTrimSilences(e.target.checked)}
+              className="accent-blue-600"
+            />
+            <span>Auto-trim silent dead-air gaps between cuts for tighter pacing</span>
+          </label>
 
           {assembleError && (
             <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300" role="alert">

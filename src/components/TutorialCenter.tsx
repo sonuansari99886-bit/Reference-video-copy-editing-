@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Film,
   Keyboard,
   Layers,
   Play,
@@ -12,12 +13,15 @@ import {
   formatTutorialProgress,
   getAdjacentTutorials,
   HINDI_TUTORIALS,
+  MASTER_TUTORIAL_CHAPTERS,
+  MASTER_TUTORIAL_META,
   TUTORIAL_CATEGORIES,
   type TutorialAvailability,
   type TutorialCategory,
   type TutorialPracticeTarget,
 } from '../engine/tutorials';
 import { formatTimecode } from '../engine/timelineMath';
+import type { MasterTutorialInfo } from '../utils/api';
 import { TutorialVideoPlayer } from './TutorialVideoPlayer';
 
 interface TutorialCenterProps {
@@ -25,6 +29,7 @@ interface TutorialCenterProps {
   onSelectLessonId: (lessonId: string) => void;
   completedIds: string[];
   availabilityMap: Record<string, TutorialAvailability>;
+  masterTutorial?: MasterTutorialInfo;
   onToggleCompleted: (lessonId: string) => void;
   onMarkCompleted: (lessonId: string) => void;
   onPracticeNow: (target: TutorialPracticeTarget) => void;
@@ -36,6 +41,7 @@ export function TutorialCenter({
   onSelectLessonId,
   completedIds,
   availabilityMap,
+  masterTutorial,
   onToggleCompleted,
   onMarkCompleted,
   onPracticeNow,
@@ -43,6 +49,8 @@ export function TutorialCenter({
 }: TutorialCenterProps) {
   const [selectedCategory, setSelectedCategory] = useState<'all' | TutorialCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeChapterIdx, setActiveChapterIdx] = useState(0);
+  const masterVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeLesson =
     HINDI_TUTORIALS.find((t) => t.id === selectedLessonId) || HINDI_TUTORIALS[0];
@@ -73,53 +81,153 @@ export function TutorialCenter({
     [availabilityMap],
   );
 
+  const handleJumpMasterChapter = (idx: number, timeSec: number) => {
+    setActiveChapterIdx(idx);
+    const v = masterVideoRef.current;
+    if (v) {
+      v.currentTime = timeSec;
+      v.play().catch(() => undefined);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8 pb-24 md:pb-12">
       {/* Header & Free Course Progress */}
-      <div className="rounded-2xl bg-[#12141B] border border-[#262A38] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+      <div className="rounded-2xl rc-surface p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         <div className="space-y-1.5">
-          <p className="text-xs font-medium text-blue-400">
-            सीखें / Hindi Video Tutorial Center · 100% मुफ्त और बिना वॉटरमार्क
+          <p className="text-xs font-medium text-blue-500">
+            सीखें / Master Studio Guide &amp; 24 Hindi Video Lessons · 100% मुफ्त
           </p>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#F1F3F8]">
-            हिंदी में पूरा वीडियो एडिटिंग कोर्स (24 पाठ)
+          <h1 className="text-2xl sm:text-3xl font-bold rc-text">
+            Master Studio Walkthrough + 24 हिंदी वीडियो पाठ
           </h1>
-          <p className="text-sm text-slate-300 max-w-2xl">
-            ReferenceCut AI का हर फीचर आसान हिंदी में सीखें — असली ऐप स्क्रीन रिकॉर्डिंग, हिंदी सबटाइटल और सीधे अभ्यास (Practice Now) के साथ।
+          <p className="text-sm rc-text-secondary max-w-2xl">
+            Watch the full 18-chapter ReferenceCut AI masterclass video below or master any individual workflow in simple Hindi.
           </p>
         </div>
 
         <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-3 shrink-0">
-          <div className="rounded-xl bg-[#0F1117] border border-[#262A38] px-4 py-3 min-w-[230px] space-y-1.5">
+          <div className="rounded-xl rc-elevated px-4 py-3 min-w-[230px] space-y-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-400">आपकी प्रगति (Progress)</span>
-              <span className="font-mono font-semibold text-white tabular-nums">
+              <span className="rc-text-muted">आपकी प्रगति (Progress)</span>
+              <span className="font-mono font-semibold rc-text tabular-nums">
                 {progress.completedCount} / {progress.total} ({progress.percent}%)
               </span>
             </div>
-            <div className="h-2 rounded-full bg-[#1C202E] overflow-hidden">
+            <div className="h-2 rounded-full rc-surface overflow-hidden">
               <div
-                className="h-full bg-blue-500 transition-all duration-300"
+                className="h-full bg-blue-600 transition-all duration-300"
                 style={{ width: `${progress.percent}%` }}
               />
             </div>
-            <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-              {availableVideoCount} / 24 स्क्रीन-रिकॉर्डिंग वीडियो उपलब्ध
+            <div className="text-[11px] rc-text-muted font-mono tabular-nums">
+              {availableVideoCount} / 24 हिंदी पाठ + Master Guide
             </div>
           </div>
 
           <button
             type="button"
             onClick={onReplayOnboarding}
-            className="min-h-[40px] px-3.5 rounded-xl bg-[#191C26] hover:bg-[#232838] border border-[#2B3042] text-xs font-semibold text-white flex items-center justify-center gap-2"
+            className="min-h-[40px] px-3.5 rounded-xl rc-btn-secondary text-xs font-semibold flex items-center justify-center gap-2"
           >
-            <Layers className="w-4 h-4 text-blue-400" />
+            <Layers className="w-4 h-4 text-blue-500" />
             Show Welcome Guide
           </button>
         </div>
       </div>
 
-      {/* Active Tutorial Player Stage */}
+      {/* Featured Master Tutorial Video (18 Clickable Chapters) */}
+      <section className="rounded-2xl rc-surface p-5 space-y-4" aria-label="Master Studio Class Video">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold rc-text flex items-center gap-2">
+              <Film className="w-5 h-5 text-blue-500" />
+              {MASTER_TUTORIAL_META.title} · {MASTER_TUTORIAL_META.titleHi}
+            </h2>
+            <p className="text-xs rc-text-muted mt-0.5">
+              Complete 18-chapter visual studio guide covering AI Editing, Motion Graphics, Documentary Maker, Typography, Audio, AI Chat &amp; 4K Export.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-blue-500 font-semibold">
+            18 Chapters · {formatTimecode(masterTutorial?.durationSec || 108)}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-7 space-y-2">
+            <div className="aspect-video rounded-xl overflow-hidden bg-black border rc-divider">
+              {masterTutorial?.available && masterTutorial.videoUrl ? (
+                <video
+                  ref={masterVideoRef}
+                  src={masterTutorial.videoUrl}
+                  poster={masterTutorial.posterUrl}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="w-full h-full object-contain"
+                >
+                  {masterTutorial.vttUrl && (
+                    <track kind="subtitles" src={masterTutorial.vttUrl} srcLang="en" label="English + Hindi" default />
+                  )}
+                </video>
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-slate-300 space-y-2">
+                  <Film className="w-8 h-8 text-blue-400" />
+                  <p className="text-sm font-semibold">Master Studio Video Walkthrough</p>
+                  <p className="text-xs text-slate-400">
+                    Click any chapter on the right to jump straight into that tool inside ReferenceCut AI.
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 space-y-2 max-h-[340px] overflow-y-auto pr-1">
+            {MASTER_TUTORIAL_CHAPTERS.map((ch, idx) => {
+              const active = idx === activeChapterIdx;
+              return (
+                <div
+                  key={ch.id}
+                  className={`rounded-xl border p-2.5 flex items-center justify-between gap-2 transition-colors ${
+                    active ? 'bg-blue-600/15 border-blue-500' : 'rc-elevated'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleJumpMasterChapter(idx, ch.startSec)}
+                    className="flex-1 min-w-0 text-left flex items-center gap-2.5"
+                  >
+                    <span className="text-[11px] font-mono text-blue-500 font-semibold shrink-0">
+                      {formatTimecode(ch.startSec)}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold rc-text truncate">
+                        {ch.number}. {ch.title}
+                      </p>
+                      <p className="text-[11px] rc-text-muted truncate">{ch.titleHi}</p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPracticeNow(
+                        ch.targetScreen === 'export'
+                          ? { screen: 'editor', openExport: true, labelHi: ch.titleHi }
+                          : { screen: ch.targetScreen, labelHi: ch.titleHi },
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-[11px] font-semibold text-white shrink-0"
+                  >
+                    Open
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* Active Individual Lesson Player Stage */}
       <section aria-label="Active Hindi Tutorial Player">
         <TutorialVideoPlayer
           lesson={activeLesson}
@@ -138,19 +246,19 @@ export function TutorialCenter({
       {/* Category Filter & Search */}
       <section className="space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <h2 className="text-xl font-semibold text-[#F1F3F8]">
+          <h2 className="text-xl font-semibold rc-text">
             सभी कोर्स और पाठ (All 7 Courses · 24 Tutorials)
           </h2>
 
           <div className="relative w-full md:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 rc-text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="खोजें... जैसे zoom, split, export"
               aria-label="Search Hindi tutorials"
-              className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-[#12141B] border border-[#262A38] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+              className="w-full min-h-[42px] pl-9 pr-3 rounded-xl rc-input text-xs"
             />
           </div>
         </div>
@@ -163,7 +271,7 @@ export function TutorialCenter({
             className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
               selectedCategory === 'all'
                 ? 'bg-blue-600 border-blue-500 text-white'
-                : 'bg-[#12141B] border-[#262A38] text-slate-300 hover:text-white'
+                : 'rc-surface rc-text-secondary hover:rc-text'
             }`}
           >
             सभी पाठ (24)
@@ -180,7 +288,7 @@ export function TutorialCenter({
                 className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
                   active
                     ? 'bg-blue-600 border-blue-500 text-white'
-                    : 'bg-[#12141B] border-[#262A38] text-slate-300 hover:text-white'
+                    : 'rc-surface rc-text-secondary hover:rc-text'
                 }`}
               >
                 {cat.labelHi} · {cat.id} ({count})
@@ -191,7 +299,7 @@ export function TutorialCenter({
 
         {/* Lesson Grid */}
         {filteredLessons.length === 0 ? (
-          <div className="rounded-2xl bg-[#12141B] border border-[#262A38] p-8 text-center text-sm text-slate-400">
+          <div className="rounded-2xl rc-surface p-8 text-center text-sm rc-text-muted">
             कोई ट्यूटोरियल नहीं मिला। दूसरा शब्द लिखकर खोजें।
           </div>
         ) : (
@@ -205,11 +313,10 @@ export function TutorialCenter({
               return (
                 <article
                   key={lesson.id}
-                  className={`rounded-2xl bg-[#12141B] border overflow-hidden flex flex-col justify-between transition-colors ${
-                    isCurrent ? 'border-blue-500 ring-1 ring-blue-500/40' : 'border-[#262A38]'
+                  className={`rounded-2xl rc-surface overflow-hidden flex flex-col justify-between transition-colors ${
+                    isCurrent ? 'border-blue-500 ring-1 ring-blue-500/40' : ''
                   }`}
                 >
-                  {/* Real Recording Frame Thumbnail or Honest Coming Soon Cover */}
                   <button
                     type="button"
                     onClick={() => {
@@ -264,29 +371,29 @@ export function TutorialCenter({
 
                   <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
                     <div className="space-y-1">
-                      <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                        <span className="font-mono text-blue-400">
+                      <div className="text-[11px] rc-text-muted flex items-center gap-1.5">
+                        <span className="font-mono text-blue-500">
                           {String(lesson.number).padStart(2, '0')}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="truncate">{lesson.category}</span>
                       </div>
-                      <h3 className="text-sm font-semibold text-[#F1F3F8] leading-snug">
+                      <h3 className="text-sm font-semibold rc-text leading-snug">
                         {lesson.titleHi}
                       </h3>
-                      <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                      <p className="text-xs rc-text-muted line-clamp-2 leading-relaxed">
                         {lesson.summaryHi}
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#1F2330]">
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t rc-divider">
                       <button
                         type="button"
                         onClick={() => {
                           onSelectLessonId(lesson.id);
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
-                        className="min-h-[38px] px-3 rounded-lg bg-[#191C26] hover:bg-[#232838] text-xs font-medium text-blue-400"
+                        className="min-h-[38px] px-3 rounded-lg rc-btn-secondary text-xs font-medium text-blue-500"
                       >
                         {isReady ? 'Watch Lesson' : 'Read Steps'}
                       </button>
@@ -294,7 +401,7 @@ export function TutorialCenter({
                       <button
                         type="button"
                         onClick={() => onPracticeNow(lesson.practiceTarget)}
-                        className="min-h-[38px] px-3 rounded-lg bg-blue-600/15 hover:bg-blue-600 border border-blue-500/40 text-xs font-semibold text-blue-300 hover:text-white flex items-center gap-1 transition-colors"
+                        className="min-h-[38px] px-3 rounded-lg bg-blue-600/15 hover:bg-blue-600 border border-blue-500/40 text-xs font-semibold text-blue-500 hover:text-white flex items-center gap-1 transition-colors"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         Practice Now
@@ -309,25 +416,25 @@ export function TutorialCenter({
       </section>
 
       {/* Keyboard Shortcuts Reference Preserved */}
-      <section className="rounded-2xl bg-[#12141B] border border-[#262A38] p-5 space-y-3">
+      <section className="rounded-2xl rc-surface p-5 space-y-3">
         <div className="flex items-center gap-2">
-          <Keyboard className="w-5 h-5 text-slate-300" aria-hidden="true" />
-          <h2 className="text-base font-semibold text-[#F1F3F8]">
+          <Keyboard className="w-5 h-5 rc-text-secondary" aria-hidden="true" />
+          <h2 className="text-base font-semibold rc-text">
             टाइमलाइन कीबोर्ड शॉर्टकट्स (Timeline Keyboard Shortcuts)
           </h2>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <div className="rounded-xl bg-[#0F1117] border border-[#262A38] p-3 flex items-center justify-between">
-            <span className="text-slate-300">वीडियो चलाएं / रोकें (Play / Pause)</span>
-            <kbd className="px-2 py-1 rounded bg-[#191C26] font-mono text-white">Space</kbd>
+          <div className="rounded-xl rc-elevated p-3 flex items-center justify-between">
+            <span className="rc-text-secondary">वीडियो चलाएं / रोकें (Play / Pause)</span>
+            <kbd className="px-2 py-1 rounded rc-surface font-mono rc-text">Space</kbd>
           </div>
-          <div className="rounded-xl bg-[#0F1117] border border-[#262A38] p-3 flex items-center justify-between">
-            <span className="text-slate-300">क्लिप काटें (Split at Playhead)</span>
-            <kbd className="px-2 py-1 rounded bg-[#191C26] font-mono text-white">S</kbd>
+          <div className="rounded-xl rc-elevated p-3 flex items-center justify-between">
+            <span className="rc-text-secondary">क्लिप काटें (Split at Playhead)</span>
+            <kbd className="px-2 py-1 rounded rc-surface font-mono rc-text">S</kbd>
           </div>
-          <div className="rounded-xl bg-[#0F1117] border border-[#262A38] p-3 flex items-center justify-between">
-            <span className="text-slate-300">क्लिप हटाएं (Delete Selected Clip)</span>
-            <kbd className="px-2 py-1 rounded bg-[#191C26] font-mono text-white">Delete</kbd>
+          <div className="rounded-xl rc-elevated p-3 flex items-center justify-between">
+            <span className="rc-text-secondary">क्लिप हटाएं (Delete Selected Clip)</span>
+            <kbd className="px-2 py-1 rounded rc-surface font-mono rc-text">Delete</kbd>
           </div>
         </div>
       </section>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, Download, FileText, Loader2, Share2, X, AlertCircle } from 'lucide-react';
 import type {
   AspectRatio,
+  ExportFormat,
   ExportFps,
   ExportResolution,
   ExportSettings,
@@ -29,6 +30,8 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
     fps: project.fps || 30,
     aspectRatio: project.aspectRatio || '16:9',
     format: 'mp4',
+    customWidth: project.customWidth || 1920,
+    customHeight: project.customHeight || 1080,
     includeCaptions: true,
   });
 
@@ -36,8 +39,18 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
   const [error, setError] = useState<string | null>(null);
 
   const duration = Math.max(2, getProjectDuration(project.clips, project.captions));
-  const dims = getResolutionDimensions(settings.resolution, settings.aspectRatio);
-  const estBytes = estimateExportFileSizeBytes(duration, settings.resolution, settings.fps);
+  const dims = getResolutionDimensions(
+    settings.resolution,
+    settings.aspectRatio,
+    settings.customWidth,
+    settings.customHeight,
+  );
+  const estBytes = estimateExportFileSizeBytes(
+    duration,
+    settings.resolution,
+    settings.fps,
+    settings.format,
+  );
 
   useEffect(() => {
     if (!job || (job.status !== 'rendering' && job.status !== 'verifying' && job.status !== 'queued')) {
@@ -107,6 +120,7 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
 
   const isRendering = job && (job.status === 'rendering' || job.status === 'verifying' || job.status === 'queued');
   const isCompleted = job && job.status === 'completed';
+  const ext = settings.format === 'mov' ? 'mov' : 'mp4';
 
   return (
     <div
@@ -115,21 +129,25 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
       aria-modal="true"
       aria-labelledby="export-modal-title"
     >
-      <div className="w-full max-w-xl rounded-2xl bg-[#12141B] border border-[#262A38] p-6 space-y-6 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#262A38] pb-4">
+      <div className="w-full max-w-xl rounded-2xl rc-surface p-6 space-y-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b rc-divider pb-4">
           <div>
-            <h2 id="export-modal-title" className="text-lg font-bold text-[#F1F3F8]">
-              {isCompleted ? 'Export Verified & Complete' : isRendering ? 'Rendering MP4 Video' : 'Export Settings'}
+            <h2 id="export-modal-title" className="text-lg font-bold rc-text">
+              {isCompleted
+                ? 'Export Verified & Complete'
+                : isRendering
+                  ? `Rendering ${ext.toUpperCase()} Video`
+                  : 'Export Settings'}
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              H.264 MP4 · No watermarks · Full-resolution pipeline
+            <p className="text-xs rc-text-muted mt-0.5">
+              MP4 &amp; MOV · 480p up to 4K Ultra HD · Zero watermarks
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close export modal"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-[#191C26]"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl rc-text-muted hover:rc-text"
           >
             <X className="w-5 h-5" />
           </button>
@@ -138,26 +156,29 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
         {/* SETTINGS VIEW */}
         {!isRendering && !isCompleted && (
           <div className="space-y-5">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <label className="block space-y-1.5">
-                <span className="text-xs text-slate-400">Resolution</span>
+                <span className="text-xs rc-text-muted">Resolution</span>
                 <select
                   value={settings.resolution}
                   onChange={(e) => setSettings({ ...settings, resolution: e.target.value as ExportResolution })}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#0F1117] border border-[#262A38] text-sm text-white"
+                  className="w-full min-h-[42px] px-3 rounded-xl rc-input text-xs font-medium"
                 >
                   <option value="480p">480p SD</option>
                   <option value="720p">720p HD</option>
                   <option value="1080p">1080p Full HD</option>
+                  <option value="2k">2K QHD (1440p)</option>
+                  <option value="4k">4K UHD (2160p)</option>
+                  <option value="custom">Custom Size</option>
                 </select>
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-slate-400">Frame Rate</span>
+                <span className="text-xs rc-text-muted">Frame Rate</span>
                 <select
                   value={settings.fps}
                   onChange={(e) => setSettings({ ...settings, fps: Number(e.target.value) as ExportFps })}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#0F1117] border border-[#262A38] text-sm text-white"
+                  className="w-full min-h-[42px] px-3 rounded-xl rc-input text-xs font-medium"
                 >
                   <option value={24}>24 FPS</option>
                   <option value={30}>30 FPS</option>
@@ -166,50 +187,92 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
               </label>
 
               <label className="block space-y-1.5">
-                <span className="text-xs text-slate-400">Aspect Ratio</span>
+                <span className="text-xs rc-text-muted">Aspect Ratio</span>
                 <select
                   value={settings.aspectRatio}
                   onChange={(e) => setSettings({ ...settings, aspectRatio: e.target.value as AspectRatio })}
-                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#0F1117] border border-[#262A38] text-sm text-white"
+                  className="w-full min-h-[42px] px-3 rounded-xl rc-input text-xs font-medium"
                 >
                   <option value="16:9">16:9</option>
                   <option value="9:16">9:16</option>
                   <option value="1:1">1:1</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs rc-text-muted">Format</span>
+                <select
+                  value={settings.format}
+                  onChange={(e) => setSettings({ ...settings, format: e.target.value as ExportFormat })}
+                  className="w-full min-h-[42px] px-3 rounded-xl rc-input text-xs font-medium"
+                >
+                  <option value="mp4">MP4 (H.264)</option>
+                  <option value="mov">MOV (QuickTime)</option>
                 </select>
               </label>
             </div>
 
+            {(settings.resolution === 'custom' || settings.aspectRatio === 'custom') && (
+              <div className="grid grid-cols-2 gap-3 rc-elevated rounded-xl p-3">
+                <label className="block space-y-1">
+                  <span className="text-xs rc-text-muted">Custom Width (px)</span>
+                  <input
+                    type="number"
+                    min={320}
+                    max={4096}
+                    step={2}
+                    value={settings.customWidth || 1920}
+                    onChange={(e) => setSettings({ ...settings, customWidth: Number(e.target.value) })}
+                    className="w-full min-h-[38px] px-3 rounded-lg rc-input text-xs font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs rc-text-muted">Custom Height (px)</span>
+                  <input
+                    type="number"
+                    min={320}
+                    max={4096}
+                    step={2}
+                    value={settings.customHeight || 1080}
+                    onChange={(e) => setSettings({ ...settings, customHeight: Number(e.target.value) })}
+                    className="w-full min-h-[38px] px-3 rounded-lg rc-input text-xs font-mono"
+                  />
+                </label>
+              </div>
+            )}
+
             {project.captions.length > 0 && (
-              <label className="flex items-center gap-2.5 text-sm text-slate-200 cursor-pointer">
+              <label className="flex items-center gap-2.5 text-sm rc-text-secondary cursor-pointer">
                 <input
                   type="checkbox"
                   checked={settings.includeCaptions}
                   onChange={(e) => setSettings({ ...settings, includeCaptions: e.target.checked })}
-                  className="rounded border-[#2B3042] bg-[#0F1117]"
+                  className="rounded accent-blue-600"
                 />
                 <span>Burn timed captions into exported video ({project.captions.length} segments)</span>
               </label>
             )}
 
-            <div className="rounded-xl bg-[#0F1117] border border-[#262A38] p-4 grid grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl rc-elevated p-4 grid grid-cols-3 gap-3 text-xs">
               <div>
-                <div className="text-slate-400">Dimensions</div>
-                <div className="font-mono text-white tabular-nums mt-0.5">
+                <div className="rc-text-muted">Dimensions</div>
+                <div className="font-mono rc-text tabular-nums mt-0.5 font-semibold">
                   {dims.width}×{dims.height}
                 </div>
               </div>
               <div>
-                <div className="text-slate-400">Duration</div>
-                <div className="font-mono text-white tabular-nums mt-0.5">{formatTimecode(duration)}</div>
+                <div className="rc-text-muted">Duration</div>
+                <div className="font-mono rc-text tabular-nums mt-0.5 font-semibold">{formatTimecode(duration)}</div>
               </div>
               <div>
-                <div className="text-slate-400">Est. File Size</div>
-                <div className="font-mono text-blue-400 tabular-nums mt-0.5">~{formatFileSize(estBytes)}</div>
+                <div className="rc-text-muted">Est. File Size</div>
+                <div className="font-mono text-blue-500 tabular-nums mt-0.5 font-semibold">~{formatFileSize(estBytes)}</div>
               </div>
             </div>
 
             {error && (
-              <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-300 flex items-center gap-2" role="alert">
+              <div className="rounded-xl bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-center gap-2" role="alert">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{error}</span>
               </div>
@@ -219,7 +282,7 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-[#2B3042] text-sm font-medium text-slate-300 hover:text-white"
+                className="min-h-[44px] px-4 py-2 rounded-xl rc-btn-secondary text-sm font-medium"
               >
                 Cancel
               </button>
@@ -229,7 +292,7 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
                 className="min-h-[44px] px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white flex items-center gap-2"
               >
                 <Download className="w-4 h-4" />
-                Render MP4
+                Render {ext.toUpperCase()}
               </button>
             </div>
           </div>
@@ -239,14 +302,14 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
         {isRendering && job && (
           <div className="space-y-5 py-4">
             <div className="flex items-center justify-between text-sm">
-              <div className="flex items-center gap-2 text-slate-200">
-                <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
+              <div className="flex items-center gap-2 rc-text-secondary">
+                <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
                 <span>{job.stage}</span>
               </div>
-              <span className="font-mono text-blue-400 tabular-nums font-semibold">{job.progress}%</span>
+              <span className="font-mono text-blue-500 tabular-nums font-semibold">{job.progress}%</span>
             </div>
 
-            <div className="h-3 w-full rounded-full bg-[#0F1117] border border-[#262A38] overflow-hidden">
+            <div className="h-3 w-full rounded-full rc-elevated overflow-hidden">
               <div
                 className="h-full bg-blue-600 transition-all duration-300"
                 style={{ width: `${Math.max(3, job.progress)}%` }}
@@ -254,13 +317,13 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
             </div>
 
             <div className="flex justify-between items-center pt-2">
-              <span className="text-xs text-slate-400">
-                Encoding {dims.width}×{dims.height} @ {settings.fps} FPS
+              <span className="text-xs rc-text-muted">
+                Encoding {dims.width}×{dims.height} @ {settings.fps} FPS ({ext.toUpperCase()})
               </span>
               <button
                 type="button"
                 onClick={handleCancel}
-                className="min-h-[40px] px-4 rounded-xl bg-[#191C26] hover:bg-red-600/20 border border-[#2B3042] text-xs font-medium text-red-300"
+                className="min-h-[40px] px-4 rounded-xl rc-btn-secondary text-xs font-medium text-red-400"
               >
                 Cancel Render
               </button>
@@ -271,15 +334,15 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
         {/* COMPLETED VERIFIED VIDEO VIEW */}
         {isCompleted && job?.outputUrl && (
           <div className="space-y-4">
-            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 flex items-center gap-2.5 text-xs text-emerald-200">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 flex items-center gap-2.5 text-xs text-emerald-500 font-medium">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>
-                Verified MP4 ({job.verifiedWidth}×{job.verifiedHeight}, {formatFileSize(job.fileSizeBytes || 0)},{' '}
+                Verified {ext.toUpperCase()} ({job.verifiedWidth}×{job.verifiedHeight}, {formatFileSize(job.fileSizeBytes || 0)},{' '}
                 {job.verifiedDuration?.toFixed(2)}s) · Zero watermarks
               </span>
             </div>
 
-            <div className="aspect-video rounded-xl overflow-hidden bg-black border border-[#262A38]">
+            <div className="aspect-video rounded-xl overflow-hidden bg-black border rc-divider">
               <video
                 src={`${job.outputUrl}?inline=1`}
                 controls
@@ -295,7 +358,7 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
                   <button
                     type="button"
                     onClick={handleDownloadSrt}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-[#191C26] hover:bg-[#232838] text-xs font-medium text-slate-200 flex items-center gap-1.5"
+                    className="min-h-[42px] px-3.5 rounded-xl rc-btn-secondary text-xs font-medium flex items-center gap-1.5"
                   >
                     <FileText className="w-4 h-4" />
                     Save .SRT
@@ -305,7 +368,7 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
                   <button
                     type="button"
                     onClick={handleShare}
-                    className="min-h-[42px] px-3.5 rounded-xl bg-[#191C26] hover:bg-[#232838] text-xs font-medium text-slate-200 flex items-center gap-1.5"
+                    className="min-h-[42px] px-3.5 rounded-xl rc-btn-secondary text-xs font-medium flex items-center gap-1.5"
                   >
                     <Share2 className="w-4 h-4" />
                     Share
@@ -315,11 +378,11 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
 
               <a
                 href={job.outputUrl}
-                download={`${project.name.replace(/[^a-z0-9-_]+/gi, '_')}.mp4`}
+                download={`${project.name.replace(/[^a-z0-9-_]+/gi, '_')}.${ext}`}
                 className="min-h-[44px] px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm font-semibold text-white flex items-center gap-2"
               >
                 <Download className="w-4 h-4" />
-                Save MP4 to Device
+                Save {ext.toUpperCase()} to Device
               </a>
             </div>
           </div>

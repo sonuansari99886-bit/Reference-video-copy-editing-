@@ -1,10 +1,12 @@
-export type AspectRatio = '9:16' | '16:9' | '1:1';
-export type ExportResolution = '480p' | '720p' | '1080p';
+export type AspectRatio = '9:16' | '16:9' | '1:1' | 'custom';
+export type ExportResolution = '480p' | '720p' | '1080p' | '2k' | '4k' | 'custom';
+export type ExportFormat = 'mp4' | 'mov';
 export type ExportFps = 24 | 30 | 60;
 export type EditingIntensity = 'light' | 'balanced' | 'dynamic';
+export type ThemeMode = 'dark' | 'light';
 
-export type MediaKind = 'video' | 'image' | 'audio';
-export type MediaSource = 'upload' | 'sample' | 'recording' | 'tts';
+export type MediaKind = 'video' | 'image' | 'audio' | 'font' | 'document';
+export type MediaSource = 'upload' | 'sample' | 'recording' | 'tts' | 'generated';
 
 export interface MediaAsset {
   id: string;
@@ -22,6 +24,10 @@ export interface MediaAsset {
   source: MediaSource;
   sizeBytes?: number;
   mimeType?: string;
+  uploadId?: string;
+  extractedText?: string;
+  fontFamilyName?: string;
+  uploadedAt?: string;
 }
 
 export interface BlueprintScene {
@@ -46,6 +52,7 @@ export interface ColorGrade {
   tint: number; // -100 to 100
   highlights: number; // -100 to 100
   shadows: number; // -100 to 100
+  sharpen?: number; // 0 to 100
   lutName: string;
 }
 
@@ -116,6 +123,34 @@ export type SpeedRampPreset =
   | 'smooth-decel'
   | 'ramp-up';
 
+export type EffectPreset =
+  | 'none'
+  | 'blur'
+  | 'glow'
+  | 'film-grain'
+  | 'camera-shake'
+  | 'motion-blur';
+
+export interface CropConfig {
+  x: number; // 0..0.45 left inset ratio
+  y: number; // 0..0.45 top inset ratio
+  width: number; // 0.2..1.0
+  height: number; // 0.2..1.0
+}
+
+export interface ChromaKeyConfig {
+  enabled: boolean;
+  color: string; // hex color e.g. '#00FF00'
+  similarity: number; // 0.05..0.5
+  blend: number; // 0..0.3
+}
+
+export interface AudioCleanupConfig {
+  noiseReduction: boolean;
+  voiceEnhance: boolean;
+  highpass: boolean;
+}
+
 export interface MaskConfig {
   type: 'none' | 'rectangle' | 'circle';
   x: number; // -0.5 to 0.5 normalized offset
@@ -127,11 +162,25 @@ export interface MaskConfig {
   opacity: number; // 0 to 1
 }
 
+export type TypographyAnimation =
+  | 'none'
+  | 'fade'
+  | 'pop'
+  | 'slide-up'
+  | 'typewriter'
+  | 'word-by-word'
+  | 'bounce'
+  | 'kinetic-split';
+
 export interface TextConfig {
   text: string;
   fontFamily: string;
   fontSize: number;
+  fontWeight?: number;
+  letterSpacing?: number;
   color: string;
+  gradientFrom?: string;
+  gradientTo?: string;
   align: 'left' | 'center' | 'right';
   strokeColor: string;
   strokeWidth: number;
@@ -139,7 +188,27 @@ export interface TextConfig {
   backgroundColor: string;
   x: number; // normalized 0..1
   y: number; // normalized 0..1
-  animation: 'none' | 'fade' | 'pop' | 'slide-up' | 'typewriter';
+  animation: TypographyAnimation;
+}
+
+export type MotionGraphicTemplateId =
+  | 'title-reveal'
+  | 'logo-pulse'
+  | 'lower-third'
+  | 'cinematic-intro'
+  | 'subscribe-outro'
+  | 'stat-infographic'
+  | 'kinetic-badge';
+
+export interface MotionGraphicConfig {
+  templateId: MotionGraphicTemplateId;
+  title: string;
+  subtitle: string;
+  primaryColor: string;
+  accentColor: string;
+  backgroundColor: string;
+  dataPoints?: Array<{ label: string; value: number }>;
+  logoText?: string;
 }
 
 export interface TimelineClip {
@@ -160,6 +229,15 @@ export interface TimelineClip {
   scale: number; // 0.1 to 4.0
   rotation: number; // degrees
   opacity: number; // 0 to 1
+  flipX?: boolean;
+  flipY?: boolean;
+  crop?: CropConfig;
+  freezeAt?: number; // local second to freeze-frame if set
+  reversed?: boolean;
+  effectPreset?: EffectPreset;
+  effectIntensity?: number; // 0..100
+  chromaKey?: ChromaKeyConfig;
+  audioCleanup?: AudioCleanupConfig;
   keyframes: Keyframe[];
   transitionIn: TransitionType;
   transitionInDuration: number;
@@ -168,6 +246,7 @@ export interface TimelineClip {
   colorGrade: ColorGrade;
   mask: MaskConfig;
   textConfig?: TextConfig;
+  motionGraphic?: MotionGraphicConfig;
 }
 
 export interface CaptionSegment {
@@ -189,29 +268,102 @@ export interface BrollSuggestion {
   reason: string;
 }
 
+export type ProjectEditOperation =
+  | { type: 'set_color_grade'; lutName: string; grade: Partial<ColorGrade> }
+  | { type: 'trim_silences'; minGapSec?: number }
+  | { type: 'add_text_overlay'; text: string; startTime?: number; duration?: number; y?: number; animation?: TypographyAnimation; color?: string }
+  | { type: 'add_motion_graphic'; templateId: MotionGraphicTemplateId; title: string; subtitle: string; startTime?: number; duration?: number }
+  | { type: 'add_captions'; lines: string[] }
+  | { type: 'set_aspect_ratio'; aspectRatio: AspectRatio }
+  | { type: 'set_clip_speed'; speed: number; speedRamp?: SpeedRampPreset }
+  | { type: 'apply_effect'; effectPreset: EffectPreset; effectIntensity?: number; sharpen?: number }
+  | { type: 'set_script'; scriptText: string };
+
+export interface ProjectEditPatch {
+  id: string;
+  summary: string;
+  diffLines: string[];
+  operations: ProjectEditOperation[];
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  attachmentNames?: string[];
+  pendingPatch?: ProjectEditPatch;
+  applied?: boolean;
+}
+
+export interface DocumentaryHistoricalEvent {
+  year: string;
+  headline: string;
+  summary: string;
+  durationSec: number;
+}
+
+export interface DocumentaryChapter {
+  id: string;
+  title: string;
+  narration: string;
+  brollKeyword: string;
+  durationSec: number;
+  includeInterview?: boolean;
+}
+
+export interface DocumentaryPlan {
+  id: string;
+  templateId: 'history' | 'science' | 'biography' | 'investigative';
+  title: string;
+  topic: string;
+  historicalTimeline: DocumentaryHistoricalEvent[];
+  chapters: DocumentaryChapter[];
+  interviewPrompts: string[];
+  musicMood: string;
+  narratorVoice: string;
+}
+
+export interface ProjectSnapshot {
+  id: string;
+  label: string;
+  savedAt: string;
+  clipCount: number;
+  durationSec: number;
+  projectJson: string;
+}
+
 export interface Project {
   id: string;
   name: string;
   aspectRatio: AspectRatio;
   fps: ExportFps;
   resolution: ExportResolution;
+  customWidth?: number;
+  customHeight?: number;
   createdAt: string;
   updatedAt: string;
   thumbnailUrl?: string;
   referenceBlueprint?: ReferenceBlueprint;
+  referenceVideos?: MediaAsset[];
   intensity: EditingIntensity;
   assets: MediaAsset[];
   tracks: TimelineTrack[];
   clips: TimelineClip[];
   captions: CaptionSegment[];
   scriptText: string;
+  chatHistory?: ChatMessage[];
+  documentaryPlan?: DocumentaryPlan;
+  snapshots?: ProjectSnapshot[];
 }
 
 export interface ExportSettings {
   resolution: ExportResolution;
   fps: ExportFps;
   aspectRatio: AspectRatio;
-  format: 'mp4';
+  format: ExportFormat;
+  customWidth?: number;
+  customHeight?: number;
   includeCaptions: boolean;
 }
 
@@ -220,6 +372,7 @@ export interface RenderJobStatus {
   status: 'queued' | 'rendering' | 'verifying' | 'completed' | 'failed' | 'cancelled';
   progress: number;
   stage: string;
+  format?: ExportFormat;
   outputUrl?: string;
   fileSizeBytes?: number;
   verifiedWidth?: number;
@@ -234,4 +387,39 @@ export interface StudioSettings {
   defaultAspectRatio: AspectRatio;
   autoSaveIntervalSec: number;
   allowCloudAiAnalysis: boolean;
+  theme: ThemeMode;
+}
+
+export interface StorageQuotaInfo {
+  usedBytes: number;
+  diskTotalBytes: number;
+  diskFreeBytes: number;
+  configuredCapBytes: number;
+  availableBytes: number;
+  fileCount: number;
+  breakdown: {
+    uploadsBytes: number;
+    exportsBytes: number;
+    dbBytes: number;
+  };
+}
+
+export interface UploadHistoryItem {
+  id: string;
+  fileName: string;
+  kind: MediaKind;
+  sizeBytes: number;
+  status: 'completed' | 'paused' | 'failed';
+  uploadedAt: string;
+  url?: string;
+}
+
+export interface DownloadHistoryItem {
+  id: string;
+  projectName: string;
+  format: ExportFormat;
+  resolution: string;
+  sizeBytes: number;
+  downloadedAt: string;
+  outputUrl?: string;
 }

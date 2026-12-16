@@ -44,40 +44,40 @@ export function OnboardingModal({ onComplete }: OnboardingModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="onboarding-title"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-[#12141B] border border-[#262A38] p-6 sm:p-8 shadow-2xl">
+      <div className="w-full max-w-lg rounded-2xl rc-surface p-6 sm:p-8 shadow-2xl">
         <div className="flex items-center justify-between mb-6">
-          <span className="text-xs font-mono text-slate-400 tabular-nums">
+          <span className="text-xs font-mono rc-text-muted tabular-nums">
             Step {stepIndex + 1} of {STEPS.length}
           </span>
           <button
             type="button"
             onClick={onComplete}
-            className="min-h-[40px] px-3 text-sm font-medium text-slate-400 hover:text-white transition-colors whitespace-nowrap"
+            className="min-h-[40px] px-3 text-sm font-medium rc-text-muted hover:text-blue-500 transition-colors whitespace-nowrap"
           >
             Skip
           </button>
         </div>
 
-        <div className="w-12 h-12 rounded-xl bg-blue-600/15 border border-blue-500/30 flex items-center justify-center text-blue-400 mb-5">
+        <div className="w-12 h-12 rounded-xl bg-blue-600/15 border border-blue-500/30 flex items-center justify-center text-blue-500 mb-5">
           <Icon className="w-6 h-6" aria-hidden="true" />
         </div>
 
         <h2
           id="onboarding-title"
-          className="text-2xl font-bold text-[#F1F3F8] tracking-tight mb-2"
+          className="text-2xl font-bold rc-text tracking-tight mb-2"
           style={{ textWrap: 'balance' }}
         >
           {current.title}
         </h2>
-        <p className="text-base font-medium text-blue-400 mb-3">{current.subtitle}</p>
-        <p className="text-sm leading-relaxed text-slate-300 mb-8">{current.description}</p>
+        <p className="text-base font-medium text-blue-500 mb-3">{current.subtitle}</p>
+        <p className="text-sm leading-relaxed rc-text-secondary mb-8">{current.description}</p>
 
-        <div className="flex items-center justify-between gap-4 pt-4 border-t border-[#262A38]">
+        <div className="flex items-center justify-between gap-4 pt-4 border-t rc-divider">
           <div className="flex items-center gap-2" aria-label="Onboarding progress">
             {STEPS.map((s, idx) => (
               <button
@@ -86,7 +86,7 @@ export function OnboardingModal({ onComplete }: OnboardingModalProps) {
                 aria-label={`Go to step ${idx + 1}`}
                 onClick={() => setStepIndex(idx)}
                 className={`h-2 rounded-full transition-all ${
-                  idx === stepIndex ? 'w-7 bg-blue-500' : 'w-2 bg-[#2C3142] hover:bg-slate-500'
+                  idx === stepIndex ? 'w-7 bg-blue-500' : 'w-2 bg-slate-500/40 hover:bg-slate-500'
                 }`}
               />
             ))}
@@ -97,7 +97,7 @@ export function OnboardingModal({ onComplete }: OnboardingModalProps) {
               <button
                 type="button"
                 onClick={() => setStepIndex((i) => Math.max(0, i - 1))}
-                className="min-h-[44px] px-4 py-2 rounded-xl border border-[#2C3142] text-sm font-medium text-slate-300 hover:text-white hover:bg-[#1A1D27] transition-colors whitespace-nowrap"
+                className="min-h-[44px] px-4 py-2 rounded-xl rc-btn-secondary text-sm font-medium transition-colors whitespace-nowrap"
               >
                 Back
               </button>
