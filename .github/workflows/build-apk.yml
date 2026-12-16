@@ -5,6 +5,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: "Backend HTTPS URL (optional)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -13,6 +19,7 @@ jobs:
   build-debug-apk:
     name: Build Debug APK & Publish Release
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Check out complete repository
@@ -24,7 +31,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -37,12 +43,12 @@ jobs:
 
       - name: Install dependencies and build web app
         run: |
-          npm ci
+          npm install
           npm run build
 
       - name: Package Android project with Capacitor
         env:
-          APP_URL: ${{ vars.APP_URL }}
+          APP_URL: ${{ inputs.api_base_url || vars.APP_URL }}
         run: |
           npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           node -e '
