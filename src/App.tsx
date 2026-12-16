@@ -14,6 +14,7 @@ import {
   fetchTutorialManifest,
   type ServerCapabilities,
 } from './utils/api';
+import { BUNDLED_SAMPLE_ASSETS } from './utils/localMedia';
 import {
   createSeedProject,
   exportProjectJsonFile,
@@ -74,11 +75,18 @@ export default function App() {
   const [editorInspectorTab, setEditorInspectorTab] = useState<EditorInspectorTab>('transform');
   const [navKey, setNavKey] = useState(0);
 
-  // Load server capabilities, tutorial recordings manifest, and real sample MP4 assets on boot
-  useEffect(() => {
+  const refreshBackendData = () => {
     fetchCapabilities()
       .then(setCapabilities)
-      .catch(() => undefined);
+      .catch(() =>
+        setCapabilities({
+          ok: false,
+          ffmpegAvailable: false,
+          geminiConfigured: false,
+          pexelsConfigured: false,
+          pixabayConfigured: false,
+        }),
+      );
 
     fetchTutorialManifest()
       .then((manifest) => setTutorialAvailability(manifest.items || {}))
@@ -96,7 +104,24 @@ export default function App() {
           return [seed];
         });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        setSamples((prev) => {
+          const next = prev.length > 0 ? prev : BUNDLED_SAMPLE_ASSETS;
+          setProjects((pPrev) => {
+            if (pPrev.length > 0) return pPrev;
+            const seed = createSeedProject(next);
+            saveProjects([seed]);
+            setActiveProjectId(seed.id);
+            return [seed];
+          });
+          return next;
+        });
+      });
+  };
+
+  // Load server capabilities, tutorial recordings manifest, and real sample MP4 assets on boot
+  useEffect(() => {
+    refreshBackendData();
   }, []);
 
   // Auto-save projects on change
@@ -395,6 +420,7 @@ export default function App() {
               saveStudioSettings(next);
             }}
             onResetAllProjects={handleResetDemo}
+            onBackendChanged={refreshBackendData}
           />
         )}
 

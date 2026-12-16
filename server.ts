@@ -46,6 +46,22 @@ const tutorialDurationCache = new Map<string, { mtimeMs: number; durationSec: nu
 
 const PORT = 3000;
 const app = express();
+
+// Allow Capacitor Android WebView (https://localhost, capacitor://localhost) and web origins
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  res.setHeader('Access-Control-Allow-Origin', origin || '*');
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Range');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 app.use(express.json({ limit: '15mb' }));
 
 // Periodic temp cleanup
@@ -85,10 +101,12 @@ const renderJobs = new Map<
   { status: RenderJobStatus; abortController: AbortController; outputPath: string }
 >();
 
-// Serve sample, uploaded, and tutorial video files safely (with Range request support via express.static)
-app.use('/api/samples', express.static(SAMPLES_DIR, { fallthrough: true }));
-app.use('/api/media/file', express.static(UPLOADS_DIR, { fallthrough: true }));
-app.use('/tutorials', express.static(TUTORIALS_DIR, { fallthrough: true }));
+// Serve sample, uploaded, and tutorial video files safely without directory-redirect HTML responses
+const PUBLIC_SAMPLES_DIR = path.resolve(process.cwd(), 'public', 'samples');
+const staticOpts = { fallthrough: true, redirect: false, index: false } as const;
+app.use('/samples', express.static(PUBLIC_SAMPLES_DIR, staticOpts));
+app.use('/api/media/file', express.static(UPLOADS_DIR, staticOpts));
+app.use('/tutorials', express.static(TUTORIALS_DIR, staticOpts));
 
 app.get('/api/tutorials/manifest', async (_req, res) => {
   try {
@@ -163,9 +181,13 @@ app.get('/api/samples', async (_req, res) => {
     const samples = await ensureSampleAssets();
     res.json({ samples });
   } catch (err) {
+    console.error('[API Error] GET /api/samples:', err);
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to prepare samples.' });
   }
 });
+
+// Serve individual sample media files after /api/samples JSON route so GET /api/samples never redirects to HTML
+app.use('/api/samples', express.static(SAMPLES_DIR, staticOpts));
 
 app.post('/api/media/upload', (req, res) => {
   upload.single('file')(req, res, async (err) => {
@@ -741,6 +763,19 @@ app.get('/api/export/download/:jobId', (req, res) => {
 app.post('/api/cache/clear', (_req, res) => {
   cleanupOldTempFiles(0);
   res.json({ cleared: true });
+});
+
+// Guarantee all unmatched /api routes and API errors return JSON, never HTML
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
+});
+
+app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error(`[API Error] ${req.method} ${req.originalUrl}:`, err);
+  if (res.headersSent) return;
+  res.status(500).json({
+    error: err instanceof Error ? err.message : 'Internal server error.',
+  });
 });
 
 async function startServer() {

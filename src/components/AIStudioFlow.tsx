@@ -73,6 +73,16 @@ export function AIStudioFlow({
   const [refAsset, setRefAsset] = useState<MediaAsset | null>(
     samples.find((s) => s.kind === 'video') || null,
   );
+
+  useEffect(() => {
+    if (samples.length === 0) return;
+    setRefAsset((prev) => {
+      if (!prev) return samples.find((s) => s.kind === 'video') || null;
+      const updatedSample = samples.find((s) => s.id === prev.id);
+      return updatedSample || prev;
+    });
+  }, [samples]);
+
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisWarning, setAnalysisWarning] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);

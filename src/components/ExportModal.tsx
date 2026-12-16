@@ -96,7 +96,9 @@ export function ExportModal({ project, onClose }: ExportModalProps) {
       await navigator.share({
         title: project.name,
         text: `Exported ${project.name} (${dims.width}x${dims.height})`,
-        url: window.location.origin + job.outputUrl,
+        url: job.outputUrl.startsWith('http')
+          ? job.outputUrl
+          : window.location.origin + job.outputUrl,
       });
     } catch {
       // User dismissed share sheet

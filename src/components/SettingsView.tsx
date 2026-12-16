@@ -1,13 +1,21 @@
 import { useState } from 'react';
-import { Check, ShieldCheck, Trash2 } from 'lucide-react';
+import { Check, Loader2, Server, ShieldCheck, Trash2 } from 'lucide-react';
 import type { AspectRatio, ExportFps, ExportResolution, StudioSettings } from '../engine/types';
-import { clearServerTempCache, type ServerCapabilities } from '../utils/api';
+import {
+  clearServerTempCache,
+  fetchCapabilities,
+  getApiBaseUrl,
+  isStandaloneCapacitorWithoutBackend,
+  setApiBaseUrl,
+  type ServerCapabilities,
+} from '../utils/api';
 
 interface SettingsViewProps {
   settings: StudioSettings;
   capabilities: ServerCapabilities | null;
   onSaveSettings: (settings: StudioSettings) => void;
   onResetAllProjects: () => void;
+  onBackendChanged?: () => void;
 }
 
 export function SettingsView({
@@ -15,8 +23,15 @@ export function SettingsView({
   capabilities,
   onSaveSettings,
   onResetAllProjects,
+  onBackendChanged,
 }: SettingsViewProps) {
   const [cacheCleared, setCacheCleared] = useState(false);
+  const [backendUrlInput, setBackendUrlInput] = useState<string>(() => getApiBaseUrl());
+  const [testingBackend, setTestingBackend] = useState(false);
+  const [backendStatus, setBackendStatus] = useState<{
+    kind: 'ok' | 'error' | 'info';
+    text: string;
+  } | null>(null);
 
   const handleClearTemp = async () => {
     await clearServerTempCache().catch(() => undefined);
@@ -24,12 +39,70 @@ export function SettingsView({
     setTimeout(() => setCacheCleared(false), 3000);
   };
 
+  const handleSaveAndTestBackend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextUrl = backendUrlInput.trim().replace(/\/+$/, '');
+    if (nextUrl && !/^https?:\/\//i.test(nextUrl)) {
+      setBackendStatus({
+        kind: 'error',
+        text: 'Enter a valid URL starting with https:// or http:// (or leave empty for on-device mode).',
+      });
+      return;
+    }
+
+    setApiBaseUrl(nextUrl);
+    setBackendUrlInput(getApiBaseUrl());
+
+    if (!nextUrl && isStandaloneCapacitorWithoutBackend()) {
+      setBackendStatus({
+        kind: 'info',
+        text: 'Switched to standalone On-Device Mode using bundled sample clips.',
+      });
+      onBackendChanged?.();
+      return;
+    }
+
+    setTestingBackend(true);
+    setBackendStatus(null);
+    try {
+      const caps = await fetchCapabilities();
+      onBackendChanged?.();
+      setBackendStatus({
+        kind: 'ok',
+        text: `Connected (${caps.ffmpegAvailable ? 'FFmpeg Ready' : 'No FFmpeg'}${
+          caps.geminiConfigured ? ' · Gemini Active' : ''
+        }).`,
+      });
+    } catch (err) {
+      onBackendChanged?.();
+      setBackendStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Unable to reach backend /api/health endpoint.',
+      });
+    } finally {
+      setTestingBackend(false);
+    }
+  };
+
+  const handleResetBackend = () => {
+    setApiBaseUrl('');
+    setBackendUrlInput(getApiBaseUrl());
+    setBackendStatus({
+      kind: 'info',
+      text: 'Cleared custom server URL.',
+    });
+    onBackendChanged?.();
+  };
+
+  const isOfflineMode =
+    isStandaloneCapacitorWithoutBackend() || (capabilities !== null && !capabilities.ok);
+
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6 pb-24 md:pb-12">
       <div>
         <h1 className="text-2xl font-bold text-[#F1F3F8]">Studio Settings</h1>
         <p className="text-sm text-slate-400 mt-1">
-          Configure default export settings, privacy preferences, and temporary media cleanup.
+          Configure default export settings, backend server connection, privacy preferences, and temporary media cleanup.
         </p>
       </div>
 
@@ -46,9 +119,9 @@ export function SettingsView({
               }
               className="w-full min-h-[42px] px-3 rounded-xl bg-[#0F1117] border border-[#262A38] text-sm text-white"
             >
-              <option value="480p">480p</option>
-              <option value="720p">720p</option>
-              <option value="1080p">1080p</option>
+              <option value="480p">480p SD</option>
+              <option value="720p">720p HD</option>
+              <option value="1080p">1080p Full HD</option>
             </select>
           </label>
 
@@ -84,6 +157,62 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* Backend Server Connection (For Android APK / Remote Server) */}
+      <section className="rounded-2xl bg-[#12141B] border border-[#262A38] p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Server className="w-5 h-5 text-blue-400" aria-hidden="true" />
+          <h2 className="text-base font-semibold text-[#F1F3F8]">Backend Server Connection</h2>
+        </div>
+
+        <p className="text-xs text-slate-300 leading-relaxed">
+          In the browser, ReferenceCut AI connects to its same-origin Express server automatically. Inside the Android APK, leave this blank for On-Device Mode (bundled sample clips, local preview &amp; timeline editing) or enter your deployed HTTPS backend URL to enable server FFmpeg MP4 export, Gemini AI voiceover, and transcription.
+        </p>
+
+        <form onSubmit={handleSaveAndTestBackend} className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="url"
+            value={backendUrlInput}
+            onChange={(e) => setBackendUrlInput(e.target.value)}
+            placeholder="https://your-referencecut-server.example.com"
+            aria-label="Backend Server URL"
+            className="flex-1 min-w-0 min-h-[42px] px-3.5 rounded-xl bg-[#0F1117] border border-[#262A38] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+          />
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="submit"
+              disabled={testingBackend}
+              className="min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5"
+            >
+              {testingBackend ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+              Save &amp; Test Connection
+            </button>
+            {backendUrlInput && (
+              <button
+                type="button"
+                onClick={handleResetBackend}
+                className="min-h-[42px] px-3 rounded-xl bg-[#191C26] hover:bg-[#232838] border border-[#2B3042] text-xs font-medium text-slate-300"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        </form>
+
+        {backendStatus && (
+          <div
+            className={`rounded-xl border p-3 text-xs ${
+              backendStatus.kind === 'ok'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                : backendStatus.kind === 'error'
+                  ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                  : 'bg-blue-500/10 border-blue-500/30 text-blue-200'
+            }`}
+          >
+            {backendStatus.text}
+          </div>
+        )}
+      </section>
+
       {/* Processing & Privacy Disclosure */}
       <section className="rounded-2xl bg-[#12141B] border border-[#262A38] p-5 space-y-4">
         <div className="flex items-center gap-2">
@@ -96,19 +225,29 @@ export function SettingsView({
         </p>
 
         <div className="rounded-xl bg-[#0F1117] border border-[#262A38] p-4 space-y-2 text-xs">
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-4">
             <span className="text-slate-400">FFmpeg / FFprobe Video Engine</span>
-            <span className="text-emerald-400 font-medium">
-              {capabilities?.ffmpegAvailable ? 'Available' : 'Checking...'}
+            <span className={capabilities?.ffmpegAvailable ? 'text-emerald-400 font-medium' : 'text-amber-300'}>
+              {capabilities === null
+                ? 'Checking...'
+                : capabilities.ffmpegAvailable
+                  ? 'Available'
+                  : isOfflineMode
+                    ? 'Not Connected (On-Device Mode Active)'
+                    : 'Unavailable on Server'}
             </span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-4">
             <span className="text-slate-400">Gemini Multimodal & Speech Service</span>
             <span className={capabilities?.geminiConfigured ? 'text-emerald-400 font-medium' : 'text-amber-300'}>
-              {capabilities?.geminiConfigured ? 'Configured on Server' : 'Not Configured (Local FFprobe Fallback Active)'}
+              {capabilities?.geminiConfigured
+                ? 'Configured on Server'
+                : isOfflineMode
+                  ? 'On-Device Fallback Active'
+                  : 'Not Configured (Local FFprobe Fallback Active)'}
             </span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-4">
             <span className="text-slate-400">Free Stock Search (Pexels / Pixabay)</span>
             <span className="text-slate-300">
               {capabilities?.pexelsConfigured || capabilities?.pixabayConfigured

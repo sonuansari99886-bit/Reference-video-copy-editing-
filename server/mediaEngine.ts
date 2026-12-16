@@ -404,18 +404,36 @@ export async function ensureSampleAssets(): Promise<MediaAsset[]> {
 
 export function resolveAssetPath(url: string): string | null {
   if (!url) return null;
-  if (url.startsWith('/api/samples/')) {
-    const name = path.basename(url);
+  let pathname = url.trim();
+  if (pathname.startsWith('http://') || pathname.startsWith('https://')) {
+    try {
+      pathname = new URL(pathname).pathname;
+    } catch {
+      return null;
+    }
+  }
+  pathname = pathname.replace(/^\.\//, '/');
+  if (pathname.startsWith('/api/samples/')) {
+    const name = path.basename(pathname);
+    const candidate = path.join(SAMPLES_DIR, name);
+    if (fs.existsSync(candidate)) return candidate;
+    const bundled = path.resolve(process.cwd(), 'public/samples', name);
+    return fs.existsSync(bundled) ? bundled : null;
+  }
+  if (pathname.startsWith('/samples/')) {
+    const name = path.basename(pathname);
+    const bundled = path.resolve(process.cwd(), 'public/samples', name);
+    if (fs.existsSync(bundled)) return bundled;
     const candidate = path.join(SAMPLES_DIR, name);
     return fs.existsSync(candidate) ? candidate : null;
   }
-  if (url.startsWith('/api/media/file/')) {
-    const name = path.basename(url);
+  if (pathname.startsWith('/api/media/file/')) {
+    const name = path.basename(pathname);
     const candidate = path.join(UPLOADS_DIR, name);
     return fs.existsSync(candidate) ? candidate : null;
   }
-  if (url.startsWith('/src/assets/images/')) {
-    const name = path.basename(url);
+  if (pathname.startsWith('/src/assets/images/')) {
+    const name = path.basename(pathname);
     const candidate = path.resolve(process.cwd(), 'src/assets/images', name);
     return fs.existsSync(candidate) ? candidate : null;
   }
