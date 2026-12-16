@@ -85,7 +85,7 @@ jobs:
 
       - name: Install dependencies and build web app
         run: |
-          npm install
+          npm ci
           npm run build
 
       - name: Package Android project with Capacitor
