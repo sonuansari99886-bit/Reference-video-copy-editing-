@@ -1,0 +1,9 @@
+{
+  "appId": "com.referencecut.ai",
+  "appName": "ReferenceCut AI",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0B0C10"
+  }
+}

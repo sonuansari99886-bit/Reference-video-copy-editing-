@@ -84,33 +84,27 @@ jobs:
           test -d "$SDK_DIR/build-tools/34.0.0"
 
       - name: Install dependencies and build web app
+        env:
+          VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.APP_URL }}
         run: |
           npm ci
           npm run build
 
       - name: Package Android project with Capacitor
-        env:
-          APP_URL: ${{ inputs.api_base_url || vars.APP_URL }}
         run: |
           npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          node -e '
-            const fs = require("fs");
-            const cfg = {
-              appId: "com.referencecut.ai",
-              appName: "ReferenceCut AI",
-              webDir: "dist",
-              android: { allowMixedContent: true }
-            };
-            if (process.env.APP_URL && process.env.APP_URL.trim()) {
-              cfg.server = {
-                url: process.env.APP_URL.trim(),
-                cleartext: true
-              };
-            }
-            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
-          '
           npx cap add android
           npx cap sync android
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            if (!xml.includes("android:usesCleartextTraffic")) {
+              xml = xml.replace("<application", "<application android:usesCleartextTraffic=\"true\"");
+              fs.writeFileSync(manifestPath, xml);
+            }
+          '
+          test -f android/app/src/main/assets/public/index.html
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
 
       - name: Build Debug APK

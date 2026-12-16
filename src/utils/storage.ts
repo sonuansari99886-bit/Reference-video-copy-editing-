@@ -91,9 +91,10 @@ export function saveProjects(projects: Project[]): void {
   }
 }
 
-export function createSeedProject(samples: MediaAsset[]): Project {
-  const videos = samples.filter((s) => s.kind === 'video');
-  const beatTrack = samples.find((s) => s.kind === 'audio');
+export function createSeedProject(samples: MediaAsset[] = []): Project {
+  const safeSamples = Array.isArray(samples) ? samples : [];
+  const videos = safeSamples.filter((s) => s.kind === 'video');
+  const beatTrack = safeSamples.find((s) => s.kind === 'audio');
   const blueprint = SAVED_STYLE_TEMPLATES[0];
 
   const mainAssets = videos.slice(0, 2);
@@ -120,10 +121,10 @@ export function createSeedProject(samples: MediaAsset[]): Project {
     resolution: '1080p',
     createdAt: now,
     updatedAt: now,
-    thumbnailUrl: mainAssets[0]?.thumbnailUrl || '/src/assets/images/sample_urban_tech_1797433909195.jpg',
+    thumbnailUrl: mainAssets[0]?.thumbnailUrl || './src/assets/images/sample_urban_tech_1797433909195.jpg',
     referenceBlueprint: blueprint,
     intensity: 'balanced',
-    assets: samples,
+    assets: safeSamples,
     tracks: DEFAULT_TRACKS.map((t) => ({ ...t })),
     clips: assembled.clips,
     captions: assembled.captions,

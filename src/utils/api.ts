@@ -9,7 +9,7 @@ import type {
   RenderJobStatus,
   TimelineClip,
 } from '../engine/types';
-import type { TutorialAvailability } from '../engine/tutorials';
+import { HINDI_TUTORIALS, type TutorialAvailability } from '../engine/tutorials';
 
 export interface TutorialManifestResponse {
   availableCount: number;
@@ -25,28 +25,107 @@ export interface ServerCapabilities {
   pixabayConfigured: boolean;
 }
 
+const API_BASE =
+  ((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+
+export function apiUrl(path: string): string {
+  if (!path.startsWith('/')) return path;
+  return API_BASE ? `${API_BASE}${path}` : path;
+}
+
 async function handleJson<T>(res: Response): Promise<T> {
-  const data = await res.json().catch(() => ({}));
+  const text = await res.text();
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    let errMsg = `Request failed (${res.status})`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed?.error) errMsg = parsed.error;
+    } catch {
+      // Response body was not JSON
+    }
+    throw new Error(errMsg);
   }
-  return data as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error('Expected JSON response from server.');
+  }
 }
 
 export async function fetchCapabilities(): Promise<ServerCapabilities> {
-  const res = await fetch('/api/health');
-  return handleJson<ServerCapabilities>(res);
+  const res = await fetch(apiUrl('/api/health'));
+  const data = await handleJson<ServerCapabilities>(res);
+  if (typeof data?.ok !== 'boolean') {
+    throw new Error('Invalid health payload.');
+  }
+  return data;
+}
+
+async function probeBundledTutorialManifest(): Promise<TutorialManifestResponse> {
+  const items: Record<string, TutorialAvailability> = {};
+  let availableCount = 0;
+
+  try {
+    const res = await fetch('./tutorials/manifest.json');
+    const data = await handleJson<{ mp4Slugs?: string[] }>(res);
+    const availableSlugs = new Set(Array.isArray(data?.mp4Slugs) ? data.mp4Slugs : []);
+    for (const lesson of HINDI_TUTORIALS) {
+      if (availableSlugs.has(lesson.slug)) {
+        availableCount += 1;
+        items[lesson.id] = {
+          available: true,
+          durationSec: 12,
+          videoUrl: `./tutorials/${lesson.slug}.mp4`,
+          posterUrl: `./tutorials/${lesson.slug}.jpg`,
+          vttUrl: `./tutorials/${lesson.slug}.vtt`,
+        };
+      } else {
+        items[lesson.id] = { available: false, durationSec: 0 };
+      }
+    }
+    return {
+      availableCount,
+      totalCount: HINDI_TUTORIALS.length,
+      items,
+    };
+  } catch {
+    for (const lesson of HINDI_TUTORIALS) {
+      items[lesson.id] = { available: false, durationSec: 0 };
+    }
+    return {
+      availableCount: 0,
+      totalCount: HINDI_TUTORIALS.length,
+      items,
+    };
+  }
 }
 
 export async function fetchTutorialManifest(): Promise<TutorialManifestResponse> {
-  const res = await fetch('/api/tutorials/manifest');
-  return handleJson<TutorialManifestResponse>(res);
+  try {
+    const res = await fetch(apiUrl('/api/tutorials/manifest'));
+    const data = await handleJson<TutorialManifestResponse>(res);
+    if (data && data.items && typeof data.items === 'object') {
+      return data;
+    }
+  } catch {
+    // Offline or Capacitor bundled mode: probe bundled static MP4 assets cleanly
+  }
+  return probeBundledTutorialManifest();
 }
 
 export async function fetchSamples(): Promise<MediaAsset[]> {
-  const res = await fetch('/api/samples');
-  const data = await handleJson<{ samples: MediaAsset[] }>(res);
-  return data.samples;
+  const res = await fetch(apiUrl('/api/samples'));
+  const data = await handleJson<{ samples?: MediaAsset[] }>(res);
+  if (!Array.isArray(data?.samples)) {
+    throw new Error('Invalid samples payload.');
+  }
+  return data.samples.map((s) => ({
+    ...s,
+    url: apiUrl(s.url),
+    thumbnailUrl: s.thumbnailUrl ? apiUrl(s.thumbnailUrl) : s.thumbnailUrl,
+  }));
 }
 
 export async function uploadMediaFile(
@@ -57,19 +136,23 @@ export async function uploadMediaFile(
   const form = new FormData();
   form.append('file', file, filename || (file instanceof File ? file.name : 'recording.webm'));
   form.append('source', source);
-  const res = await fetch('/api/media/upload', {
+  const res = await fetch(apiUrl('/api/media/upload'), {
     method: 'POST',
     body: form,
   });
   const data = await handleJson<{ asset: MediaAsset }>(res);
-  return data.asset;
+  return {
+    ...data.asset,
+    url: apiUrl(data.asset.url),
+    thumbnailUrl: data.asset.thumbnailUrl ? apiUrl(data.asset.thumbnailUrl) : data.asset.thumbnailUrl,
+  };
 }
 
 export async function deleteUploadedMedia(url: string): Promise<void> {
-  if (!url.startsWith('/api/media/file/')) return;
+  if (!url.includes('/api/media/file/')) return;
   const filename = url.split('/').pop();
   if (!filename) return;
-  await fetch(`/api/media/file/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+  await fetch(apiUrl(`/api/media/file/${encodeURIComponent(filename)}`), { method: 'DELETE' });
 }
 
 export async function analyzeReferenceVideo(params: {
@@ -77,7 +160,7 @@ export async function analyzeReferenceVideo(params: {
   assetName: string;
   useAi: boolean;
 }): Promise<{ blueprint: ReferenceBlueprint; warning?: string }> {
-  const res = await fetch('/api/analyze/reference', {
+  const res = await fetch(apiUrl('/api/analyze/reference'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -95,7 +178,7 @@ export async function assembleAiTimeline(params: {
   intensity: EditingIntensity;
   targetDuration?: number;
 }): Promise<{ clips: TimelineClip[]; captions: CaptionSegment[]; editingNote?: string }> {
-  const res = await fetch('/api/ai/assemble', {
+  const res = await fetch(apiUrl('/api/ai/assemble'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -107,7 +190,7 @@ export async function fetchBrollSuggestions(params: {
   scriptText: string;
   availableAssets: Array<{ id: string; name: string; kind: string }>;
 }): Promise<{ suggestions: BrollSuggestion[]; source: string }> {
-  const res = await fetch('/api/ai/broll-suggest', {
+  const res = await fetch(apiUrl('/api/ai/broll-suggest'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -130,12 +213,12 @@ export async function searchFreeStockMedia(query: string): Promise<{
   message?: string;
   items: StockVideoItem[];
 }> {
-  const res = await fetch(`/api/stock/search?q=${encodeURIComponent(query)}`);
+  const res = await fetch(apiUrl(`/api/stock/search?q=${encodeURIComponent(query)}`));
   return handleJson(res);
 }
 
 export async function transcribeAudioAsset(assetUrl: string): Promise<string> {
-  const res = await fetch('/api/audio/transcribe', {
+  const res = await fetch(apiUrl('/api/audio/transcribe'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ assetUrl }),
@@ -149,20 +232,24 @@ export async function generateAiVoiceover(params: {
   voice?: string;
   style?: string;
 }): Promise<MediaAsset> {
-  const res = await fetch('/api/audio/tts', {
+  const res = await fetch(apiUrl('/api/audio/tts'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
   const data = await handleJson<{ asset: MediaAsset }>(res);
-  return data.asset;
+  return {
+    ...data.asset,
+    url: apiUrl(data.asset.url),
+    thumbnailUrl: data.asset.thumbnailUrl ? apiUrl(data.asset.thumbnailUrl) : data.asset.thumbnailUrl,
+  };
 }
 
 export async function startExportRender(
   project: Project,
   settings: ExportSettings,
 ): Promise<{ jobId: string; status: RenderJobStatus }> {
-  const res = await fetch('/api/export/start', {
+  const res = await fetch(apiUrl('/api/export/start'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project, settings }),
@@ -171,18 +258,19 @@ export async function startExportRender(
 }
 
 export async function getExportStatus(jobId: string): Promise<RenderJobStatus> {
-  const res = await fetch(`/api/export/status/${encodeURIComponent(jobId)}`);
-  return handleJson(res);
+  const res = await fetch(apiUrl(`/api/export/status/${encodeURIComponent(jobId)}`));
+  const status = await handleJson<RenderJobStatus>(res);
+  return status.outputUrl ? { ...status, outputUrl: apiUrl(status.outputUrl) } : status;
 }
 
 export async function cancelExportRender(jobId: string): Promise<RenderJobStatus> {
-  const res = await fetch(`/api/export/cancel/${encodeURIComponent(jobId)}`, {
+  const res = await fetch(apiUrl(`/api/export/cancel/${encodeURIComponent(jobId)}`), {
     method: 'POST',
   });
   return handleJson(res);
 }
 
 export async function clearServerTempCache(): Promise<void> {
-  const res = await fetch('/api/cache/clear', { method: 'POST' });
+  const res = await fetch(apiUrl('/api/cache/clear'), { method: 'POST' });
   await handleJson(res);
 }

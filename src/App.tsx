@@ -86,6 +86,7 @@ export default function App() {
 
     fetchSamples()
       .then((fetchedSamples) => {
+        if (!Array.isArray(fetchedSamples)) return;
         setSamples(fetchedSamples);
         setProjects((prev) => {
           if (prev.length > 0) return prev;

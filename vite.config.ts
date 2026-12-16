@@ -5,7 +5,9 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const rootDir = import.meta.dirname;
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
@@ -19,11 +21,22 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          const distTutorials = path.resolve(distDir, 'tutorials');
+          if (fs.existsSync(distTutorials)) {
+            const entries = fs.readdirSync(distTutorials);
+            const mp4Slugs = entries
+              .filter((f) => f.endsWith('.mp4'))
+              .map((f) => f.replace(/\.mp4$/, ''));
+            fs.writeFileSync(
+              path.join(distTutorials, 'manifest.json'),
+              JSON.stringify({mp4Slugs}, null, 2),
+            );
           }
         },
       },
@@ -36,7 +49,7 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {
